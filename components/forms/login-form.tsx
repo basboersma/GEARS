@@ -59,9 +59,15 @@ export function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const invitationId = searchParams.get("invitationId");
+  const requestedCallbackURL = searchParams.get("callbackURL");
+  const safeCallbackURL =
+    requestedCallbackURL?.startsWith("/") &&
+    !requestedCallbackURL.startsWith("//")
+      ? requestedCallbackURL
+      : "/dashboard";
   const postLoginUrl = invitationId
     ? `/api/accept-invitation/${invitationId}`
-    : "/dashboard";
+    : safeCallbackURL;
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),

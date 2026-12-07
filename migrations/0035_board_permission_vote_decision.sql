@@ -1,0 +1,1 @@
+ALTER TABLE "board_permission_vote" ADD COLUMN "decision" text DEFAULT 'approved' NOT NULL;

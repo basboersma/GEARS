@@ -7,13 +7,13 @@ import { db } from "@/db/drizzle";
 import { invitation, member, type Role, role, user } from "@/db/schema";
 import { auth } from "@/lib/auth";
 
-export const getCurrentUser = async () => {
+export const getCurrentUser = async (redirectTo = "/dashboard") => {
   const session = await auth.api.getSession({
     headers: await headers(),
   });
 
   if (!session) {
-    redirect("/login");
+    redirect(`/login?callbackURL=${encodeURIComponent(redirectTo)}`);
   }
 
   const currentUser = await db.query.user.findFirst({
@@ -21,7 +21,7 @@ export const getCurrentUser = async () => {
   });
 
   if (!currentUser) {
-    redirect("/login");
+    redirect(`/login?callbackURL=${encodeURIComponent(redirectTo)}`);
   }
 
   const memberships = await db.query.member.findMany({

@@ -3329,8 +3329,6 @@ export function OrdersPanel({
   data,
   userName,
   mode = "owner",
-  permissionOrganizationId,
-  permissionRequestId,
   teamOrganizations = [],
 }: {
   data: BudgetData;
@@ -3341,8 +3339,6 @@ export function OrdersPanel({
     | "member"
     | "sublead"
     | "organization-treasurer";
-  permissionOrganizationId?: string;
-  permissionRequestId?: string;
   teamOrganizations?: TeamOrganization[];
 }) {
   const router = useRouter();
@@ -4153,11 +4149,7 @@ export function OrdersPanel({
               />
             )}
             {tab === "teams" && isTreasurer && (
-              <TeamsPanel
-                organizations={teamOrganizations}
-                permissionOrganizationId={permissionOrganizationId}
-                permissionRequestId={permissionRequestId}
-              />
+              <TeamsPanel organizations={teamOrganizations} />
             )}
             {tab === "past" && (
               <div>

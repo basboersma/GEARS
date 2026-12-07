@@ -239,6 +239,13 @@
       "when": 1790621022370,
       "tag": "0034_melted_sentinel",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796675929672,
+      "tag": "0035_board_permission_vote_decision",
+      "breakpoints": true
     }
   ]
 }

@@ -20,119 +20,12 @@ function formatBudget(value: number) {
   }).format(value);
 }
 
-function BudgetCard({
-  organization,
-  permissionOrganizationId,
-  permissionRequestId,
-}: {
-  organization: TeamOrganization;
-  permissionOrganizationId?: string;
-  permissionRequestId?: string;
-}) {
+function BudgetCard({ organization }: { organization: TeamOrganization }) {
   const [budget, setBudget] = useState(String(organization.budget));
-  const [lock, setLock] = useState(organization.boardLock);
-  const [passwords, setPasswords] = useState<string[]>(() =>
-    Array.from({ length: organization.boardLock.requiredPasswords }, () => "")
-  );
-  const [verifiedDecisions, setVerifiedDecisions] = useState<
-    Array<BoardLockRequirements["decisions"][number] | null>
-  >(() =>
-    organization.boardLock.decisions
-      .filter((decision) => decision.approval)
-      .slice(0, organization.boardLock.requiredPasswords)
-  );
   const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [requesting, setRequesting] = useState(false);
   const [permissionDialogOpen, setPermissionDialogOpen] = useState(false);
-
-  const verifiedCount = verifiedDecisions.filter(Boolean).length;
-  const verify = async (index: number) => {
-    const password = passwords[index];
-    if (!password) {
-      return;
-    }
-    setError(null);
-    const response = await fetch("/api/board-decisions", {
-      body: JSON.stringify({
-        action: "verify",
-        organizationId: organization.id,
-        password,
-        permissionRequestId:
-          organization.id === permissionOrganizationId
-            ? permissionRequestId
-            : undefined,
-      }),
-      headers: { "Content-Type": "application/json" },
-      method: "POST",
-    });
-    const result = (await response.json().catch(() => null)) as {
-      decisions?: BoardLockRequirements["decisions"];
-      memberId?: string;
-      position?: string;
-      error?: string;
-    } | null;
-    if (
-      !(response.ok && result?.decisions && result.memberId && result.position)
-    ) {
-      setError(
-        result?.error ?? "That board password could not unlock the budget."
-      );
-      return;
-    }
-    setLock({
-      ...lock,
-      approvedCount: result.decisions.filter((decision) => decision.approval)
-        .length,
-      decisions: result.decisions,
-    });
-    setVerifiedDecisions((current) => {
-      const next = [...current];
-      next[index] = {
-        memberId: result.memberId as string,
-        position: result.position as string,
-        approval: true,
-        canRevoke: true,
-      };
-      return next;
-    });
-    setPasswords((current) =>
-      current.map((value, valueIndex) => (valueIndex === index ? "" : value))
-    );
-  };
-
-  const revoke = async (index: number) => {
-    const decision = verifiedDecisions[index];
-    if (!decision || decision.canRevoke === false) {
-      return;
-    }
-    setError(null);
-    const response = await fetch("/api/board-decisions", {
-      body: JSON.stringify({
-        action: "toggle",
-        organizationId: organization.id,
-        memberId: decision.memberId,
-      }),
-      headers: { "Content-Type": "application/json" },
-      method: "POST",
-    });
-    const result = (await response.json().catch(() => null)) as {
-      decisions?: BoardLockRequirements["decisions"];
-      error?: string;
-    } | null;
-    if (!(response.ok && result?.decisions)) {
-      setError(result?.error ?? "That board approval could not be revoked.");
-      return;
-    }
-    setLock({
-      ...lock,
-      approvedCount: result.decisions.filter((decision) => decision.approval)
-        .length,
-      decisions: result.decisions,
-    });
-    setVerifiedDecisions((current) =>
-      current.map((entry, entryIndex) => (entryIndex === index ? null : entry))
-    );
-  };
 
   const save = async () => {
     const amount = Number(budget);
@@ -140,65 +33,32 @@ function BudgetCard({
       setError("Enter a valid non-negative budget.");
       return;
     }
-    if (verifiedCount < lock.requiredPasswords) {
-      setPermissionDialogOpen(true);
-      return;
-    }
-    setSaving(true);
+    setRequesting(true);
     setError(null);
+    setSuccess(null);
     try {
-      const response = await fetch("/api/team-management/budget", {
+      const response = await fetch("/api/board-permission-requests", {
         body: JSON.stringify({
-          budget: amount,
+          action: "budget",
           organizationId: organization.id,
+          target: JSON.stringify({ budget: amount }),
         }),
         headers: { "Content-Type": "application/json" },
-        method: "PATCH",
+        method: "POST",
       });
       const result = (await response.json().catch(() => null)) as {
-        boardLock?: BoardLockRequirements;
         error?: string;
       } | null;
       if (!response.ok) {
-        setError(result?.error ?? "Unable to save the team budget.");
-        if (result?.boardLock) {
-          setLock(result.boardLock);
-        }
+        setError(result?.error ?? "Unable to request board approval.");
         return;
       }
-      setLock({
-        ...lock,
-        approvedCount: 0,
-        decisions: lock.decisions.map((decision) => ({
-          ...decision,
-          approval: false,
-        })),
-      });
-      setVerifiedDecisions([]);
+      setPermissionDialogOpen(false);
+      setSuccess("Budget proposal sent to the board for approval.");
     } catch {
-      setError("Unable to save the team budget. Check your connection.");
+      setError("Unable to request board approval. Check your connection.");
     } finally {
-      setSaving(false);
-    }
-  };
-
-  const requestPermission = async () => {
-    setPermissionDialogOpen(false);
-    setError(null);
-    const response = await fetch("/api/board-permission-requests", {
-      body: JSON.stringify({
-        action: "budget",
-        organizationId: organization.id,
-        target: JSON.stringify({ budget: Number(budget) }),
-      }),
-      headers: { "Content-Type": "application/json" },
-      method: "POST",
-    });
-    if (!response.ok) {
-      const result = (await response.json().catch(() => null)) as {
-        error?: string;
-      } | null;
-      setError(result?.error ?? "Unable to request board permission.");
+      setRequesting(false);
     }
   };
 
@@ -229,89 +89,27 @@ function BudgetCard({
         />
       </label>
       <div className="mt-4 border-[#3D3330] border-t pt-3">
-        <div className="flex items-center justify-between text-[10px]">
-          <span className="text-[#9C8272]">Board lock</span>
-          <span
-            className={
-              verifiedCount >= lock.requiredPasswords
-                ? "text-emerald-400"
-                : "text-[#FFD142]"
-            }
-          >
-            {verifiedCount}/{lock.requiredPasswords}
-          </span>
-        </div>
-        <div className="mt-2 space-y-1.5">
-          {Array.from({ length: lock.requiredPasswords }, (_, index) => (
-            <div
-              className="flex gap-1.5"
-              key={`${organization.id}-password-${index}`}
-            >
-              {verifiedDecisions[index] ? (
-                <button
-                  className="flex min-h-9 w-full flex-col items-center justify-center rounded-lg border border-emerald-400/50 bg-emerald-400/10 text-emerald-400 disabled:cursor-default disabled:opacity-70"
-                  disabled={verifiedDecisions[index]?.canRevoke === false}
-                  onClick={() => {
-                    revoke(index).catch(() =>
-                      setError("That board approval could not be revoked.")
-                    );
-                  }}
-                  title={
-                    verifiedDecisions[index]?.canRevoke === false
-                      ? "Only this board member can revoke the approval"
-                      : "Revoke this approval"
-                  }
-                  type="button"
-                >
-                  <span className="text-base leading-4">✓</span>
-                  <span className="font-mono text-[8px] uppercase tracking-widest">
-                    {verifiedDecisions[index]?.position}
-                  </span>
-                </button>
-              ) : (
-                <input
-                  className="min-w-0 flex-1 rounded-lg border border-[#3D3330] bg-[#1A1919] px-2 py-1.5 text-[#FFEDD1] text-xs outline-none focus:border-[#F0684D]"
-                  onChange={(event) =>
-                    setPasswords((current) => {
-                      const next = [...current];
-                      next[index] = event.target.value;
-                      return next;
-                    })
-                  }
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      verify(index).catch(() =>
-                        setError(
-                          "That board password could not unlock the budget."
-                        )
-                      );
-                    }
-                  }}
-                  placeholder={`Board password ${index + 1}`}
-                  type="password"
-                  value={passwords[index] ?? ""}
-                />
-              )}
-            </div>
-          ))}
-        </div>
+        <p className="text-[#9C8272] text-[10px]">
+          All assigned board members will be emailed to review and vote on this
+          budget change.
+        </p>
       </div>
       {error && <p className="mt-3 text-[10px] text-rose-400">{error}</p>}
+      {success && (
+        <p className="mt-3 text-[10px] text-emerald-400">{success}</p>
+      )}
       <button
         className="mt-3 w-full rounded-lg bg-[#F0684D] px-3 py-2 font-semibold text-white text-xs hover:bg-[#E05538] disabled:cursor-not-allowed disabled:opacity-50"
-        disabled={saving}
-        onClick={() => save()}
+        disabled={requesting}
+        onClick={() => setPermissionDialogOpen(true)}
         type="button"
       >
-        {saving ? "Saving..." : "Save budget"}
+        {requesting ? "Sending..." : "Request budget approval"}
       </button>
       <BoardPermissionDialog
         onCancel={() => setPermissionDialogOpen(false)}
         onContinue={() => {
-          requestPermission().catch(() =>
-            setError("Unable to request board permission.")
-          );
+          save().catch(() => setError("Unable to request board approval."));
         }}
         open={permissionDialogOpen}
       />
@@ -321,22 +119,13 @@ function BudgetCard({
 
 export function TeamsPanel({
   organizations,
-  permissionOrganizationId,
-  permissionRequestId,
 }: {
   organizations: TeamOrganization[];
-  permissionOrganizationId?: string;
-  permissionRequestId?: string;
 }) {
   return (
     <div className="flex flex-wrap items-start gap-5">
       {organizations.map((organization) => (
-        <BudgetCard
-          key={organization.id}
-          organization={organization}
-          permissionOrganizationId={permissionOrganizationId}
-          permissionRequestId={permissionRequestId}
-        />
+        <BudgetCard key={organization.id} organization={organization} />
       ))}
     </div>
   );

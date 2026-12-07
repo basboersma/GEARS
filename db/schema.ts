@@ -378,6 +378,7 @@ export const boardPermissionVote = pgTable(
     memberId: text("member_id")
       .notNull()
       .references(() => member.id, { onDelete: "cascade" }),
+    decision: text("decision").notNull().default("approved"),
     createdAt: timestamp("created_at").notNull(),
   },
   (table) => [unique().on(table.requestId, table.memberId)]
