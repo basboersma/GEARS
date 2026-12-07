@@ -100,12 +100,28 @@ export async function PATCH(
     );
   }
 
-  const membership = await db.query.member.findFirst({
-    where: and(
-      eq(member.userId, user.id),
-      eq(member.organizationId, item.organizationId)
-    ),
-  });
+  const isPhotoRequestOnly =
+    parsed.data.photoNeeded !== undefined &&
+    Object.keys(parsed.data).length === 1;
+  const isDecisionOnly =
+    (parsed.data.status === "accepted" || parsed.data.status === "declined") &&
+    Object.keys(parsed.data).every(
+      (field) => field === "status" || field === "accepted"
+    );
+  const [membership, globalBoardMembership] = await Promise.all([
+    db.query.member.findFirst({
+      where: and(
+        eq(member.userId, user.id),
+        eq(member.organizationId, item.organizationId)
+      ),
+    }),
+    isPhotoRequestOnly || isDecisionOnly
+      ? db.query.member.findFirst({
+          where: and(eq(member.userId, user.id), eq(member.role, "board")),
+          columns: { id: true },
+        })
+      : Promise.resolve(null),
+  ]);
 
   const isOwnerOrAdmin =
     membership?.role === "owner" || membership?.role === "admin";
@@ -129,6 +145,11 @@ export async function PATCH(
     isTreasurer &&
     (item.status === "owner_review" || item.status === "pending") &&
     isApprovalStatus;
+  const boardCanReview =
+    Boolean(globalBoardMembership) &&
+    isDecisionOnly &&
+    (item.status === "owner_review" || item.status === "pending") &&
+    isApprovalStatus;
   const adminCanProcess =
     membership?.role === "admin" &&
     item.status !== "owner_review" &&
@@ -147,6 +168,8 @@ export async function PATCH(
       parsed.data.invoiceAdded !== undefined ||
       parsed.data.photoNeeded !== undefined ||
       parsed.data.reimbursementStatus !== undefined);
+  const globalBoardCanRequestPhoto =
+    isPhotoRequestOnly && Boolean(globalBoardMembership);
   const canUpdateAdditionalCosts =
     (isOwnerOrAdmin || isTreasurer) &&
     parsed.data.additionalCosts !== undefined;
@@ -158,8 +181,10 @@ export async function PATCH(
     !(
       ownerCanReview ||
       treasurerCanReview ||
+      boardCanReview ||
       adminCanProcess ||
       treasurerCanProcess ||
+      globalBoardCanRequestPhoto ||
       canUpdateState ||
       canUpdateAdditionalCosts ||
       canUpdateRecurring

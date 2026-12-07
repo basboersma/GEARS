@@ -134,32 +134,39 @@ async function getRequestAccess(
   action: "budget" | "gma",
   userId: string
 ) {
-  const [membership, organizationRow, assignments] = await Promise.all([
-    db.query.member.findFirst({
-      where: and(
-        eq(member.organizationId, organizationId),
-        eq(member.userId, userId),
-        inArray(member.role, ["owner", "admin"])
-      ),
-    }),
-    db.query.organization.findFirst({
-      where: eq(organization.id, organizationId),
-    }),
-    action === "budget"
-      ? db
-          .select({
-            memberId: board.memberId,
-            userId: member.userId,
-            email: user.email,
-            name: user.name,
-            position: board.position,
+  const [membership, globalBoardMembership, organizationRow, assignments] =
+    await Promise.all([
+      db.query.member.findFirst({
+        where: and(
+          eq(member.organizationId, organizationId),
+          eq(member.userId, userId),
+          inArray(member.role, ["owner", "admin"])
+        ),
+      }),
+      action === "budget"
+        ? db.query.member.findFirst({
+            where: and(eq(member.userId, userId), eq(member.role, "board")),
+            columns: { id: true },
           })
-          .from(board)
-          .innerJoin(member, eq(board.memberId, member.id))
-          .innerJoin(user, eq(member.userId, user.id))
-          .where(eq(board.organizationId, organizationId))
-      : Promise.resolve([]),
-  ]);
+        : Promise.resolve(null),
+      db.query.organization.findFirst({
+        where: eq(organization.id, organizationId),
+      }),
+      action === "budget"
+        ? db
+            .select({
+              memberId: board.memberId,
+              userId: member.userId,
+              email: user.email,
+              name: user.name,
+              position: board.position,
+            })
+            .from(board)
+            .innerJoin(member, eq(board.memberId, member.id))
+            .innerJoin(user, eq(member.userId, user.id))
+            .where(eq(board.organizationId, organizationId))
+        : Promise.resolve([]),
+    ]);
 
   if (!organizationRow) {
     return { error: "Organization not found.", status: 404 as const };
@@ -169,7 +176,9 @@ async function getRequestAccess(
     (entry) => entry.userId === userId
   );
   const allowed =
-    Boolean(membership) || (action === "budget" && requesterIsBoardMember);
+    Boolean(membership) ||
+    (action === "budget" &&
+      (requesterIsBoardMember || Boolean(globalBoardMembership)));
   if (!allowed) {
     return {
       error: "Admin or assigned board member access required.",

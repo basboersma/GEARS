@@ -3,7 +3,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { BitJsonQrCode } from "./BitJsonQrCode";
 import { useDashboardData } from "./dashboard-data-context";
@@ -1064,6 +1064,30 @@ function OrderForm({
     }
   }
 
+  async function handleIncomingDecision(decision: "accept" | "deny") {
+    if (submittingRef.current) {
+      return;
+    }
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    setSubmitError(null);
+    try {
+      if (decision === "accept") {
+        await onOrdered?.();
+      } else {
+        await onDeny?.();
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Could not update this order";
+      setSubmitError(message);
+      toast.error(message);
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
+  }
+
   const total = rowsTotal(rows);
 
   return (
@@ -1327,7 +1351,9 @@ function OrderForm({
           <button
             disabled={isSubmitting}
             onClick={() =>
-              treasurerIncoming ? void onOrdered?.() : void handleSubmit()
+              treasurerIncoming
+                ? void handleIncomingDecision("accept")
+                : void handleSubmit()
             }
             className={`px-5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
               isRecurring
@@ -1338,7 +1364,7 @@ function OrderForm({
             {isSubmitting
               ? "Submitting…"
               : treasurerIncoming
-                ? "Accepted"
+                ? "Accept order"
                 : isIncoming
                   ? "Approve order"
                   : isRecurring
@@ -1347,10 +1373,22 @@ function OrderForm({
           </button>
           {isIncoming && (
             <button
-              onClick={() => void onDeny?.()}
+              disabled={isSubmitting}
+              onClick={() =>
+                treasurerIncoming
+                  ? void handleIncomingDecision("deny")
+                  : void Promise.resolve(onDeny?.()).catch((error) => {
+                      const message =
+                        error instanceof Error
+                          ? error.message
+                          : "Could not deny this order";
+                      setSubmitError(message);
+                      toast.error(message);
+                    })
+              }
               className="px-5 py-1.5 rounded-lg border border-[#F0684D]/40 bg-[#F0684D]/10 text-[11px] font-semibold text-[#F0684D] hover:border-[#F0684D]/70 hover:bg-[#F0684D]/15 transition-colors"
             >
-              {treasurerIncoming ? "Declined" : "Deny Order"}
+              {treasurerIncoming ? "Deny order" : "Deny Order"}
             </button>
           )}
         </div>
@@ -1368,6 +1406,7 @@ function IncomingPanel({
   onApprove,
   onDeny,
   onPhotoNeeded,
+  onPhotoRequestsUpdated,
   isTreasurer,
 }: {
   orders: OrderRecord[];
@@ -1376,24 +1415,108 @@ function IncomingPanel({
   currentUserName: string;
   onApprove: (order: OrderRecord) => Promise<void>;
   onDeny: (order: OrderRecord) => Promise<void>;
-  onPhotoNeeded: (order: OrderRecord, needed: boolean) => Promise<void>;
+  onPhotoNeeded: (item: OrderItem, needed: boolean) => Promise<void>;
+  onPhotoRequestsUpdated: () => void;
   isTreasurer: boolean;
 }) {
   const [expandedId, setExpandedId] = useState<string | null>(
     orders[0]?.id ?? null
   );
-  const [requestedPhotoIds, setRequestedPhotoIds] = useState<Set<string>>(
+  const [requestedPhotoItemIds, setRequestedPhotoItemIds] = useState<
+    Set<string>
+  >(
     () =>
       new Set(
         orders
-          .filter(
-            (order) =>
-              order.items.length > 0 &&
-              order.items.every((item) => item.requiresPhoto)
-          )
-          .map((order) => order.id)
+          .flatMap((order) => order.items)
+          .filter((item) => item.requiresPhoto)
+          .map((item) => item.id)
       )
   );
+  const [updatingPhotoItemIds, setUpdatingPhotoItemIds] = useState<Set<string>>(
+    new Set()
+  );
+  const allItems = orders.flatMap((order) => order.items);
+  const requestedItemCount = allItems.filter((item) =>
+    requestedPhotoItemIds.has(item.id)
+  ).length;
+  const allPhotosRequested =
+    allItems.length > 0 && requestedItemCount === allItems.length;
+  const somePhotosRequested =
+    requestedItemCount > 0 && requestedItemCount < allItems.length;
+  const selectAllPhotosRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (selectAllPhotosRef.current) {
+      selectAllPhotosRef.current.indeterminate = somePhotosRequested;
+    }
+  }, [somePhotosRequested]);
+
+  useEffect(() => {
+    setRequestedPhotoItemIds(
+      new Set(
+        orders
+          .flatMap((order) => order.items)
+          .filter((item) => item.requiresPhoto)
+          .map((item) => item.id)
+      )
+    );
+  }, [orders]);
+
+  async function updatePhotoRequests(items: OrderItem[], needed: boolean) {
+    const previousSelection = requestedPhotoItemIds;
+    setRequestedPhotoItemIds((current) => {
+      const next = new Set(current);
+      for (const item of items) {
+        if (needed) {
+          next.add(item.id);
+        } else {
+          next.delete(item.id);
+        }
+      }
+      return next;
+    });
+    setUpdatingPhotoItemIds((current) => {
+      const next = new Set(current);
+      for (const item of items) {
+        next.add(item.id);
+      }
+      return next;
+    });
+
+    const results = await Promise.allSettled(
+      items.map((item) => onPhotoNeeded(item, needed))
+    );
+    const failedIds = new Set(
+      results.flatMap((result, index) =>
+        result.status === "rejected" ? [items[index].id] : []
+      )
+    );
+    if (failedIds.size > 0) {
+      setRequestedPhotoItemIds((current) => {
+        const next = new Set(current);
+        for (const itemId of failedIds) {
+          if (previousSelection.has(itemId)) {
+            next.add(itemId);
+          } else {
+            next.delete(itemId);
+          }
+        }
+        return next;
+      });
+      toast.error("Could not update photo request for some items");
+    }
+    setUpdatingPhotoItemIds((current) => {
+      const next = new Set(current);
+      for (const item of items) {
+        next.delete(item.id);
+      }
+      return next;
+    });
+    if (results.some((result) => result.status === "fulfilled")) {
+      onPhotoRequestsUpdated();
+    }
+  }
 
   if (!orders.length)
     return (
@@ -1405,6 +1528,20 @@ function IncomingPanel({
 
   return (
     <div className="space-y-2 pb-4">
+      {isTreasurer && (
+        <label className="flex items-center gap-2 rounded-lg border border-[#3D3330] bg-[#1A1919] px-3 py-2 text-[10px] text-[#C9B9A8]">
+          <input
+            ref={selectAllPhotosRef}
+            checked={allPhotosRequested}
+            disabled={allItems.length === 0 || updatingPhotoItemIds.size > 0}
+            onChange={(event) =>
+              void updatePhotoRequests(allItems, event.target.checked)
+            }
+            type="checkbox"
+          />
+          Request photo for all {allItems.length} items
+        </label>
+      )}
       {orders.map((order) => {
         const isOpen = expandedId === order.id;
         const total = calcTotal(order.items);
@@ -1462,34 +1599,30 @@ function IncomingPanel({
                   <path d="M2 4.5 6 8.5l4-4" />
                 </svg>
               </button>
-              {isTreasurer && (
-                <label className="flex shrink-0 items-center gap-1 text-[9px] text-[#9C8272] whitespace-nowrap">
-                  <input
-                    type="checkbox"
-                    checked={requestedPhotoIds.has(order.id)}
-                    onChange={(event) => {
-                      const needed = event.target.checked;
-                      setRequestedPhotoIds((current) => {
-                        const next = new Set(current);
-                        if (needed) next.add(order.id);
-                        else next.delete(order.id);
-                        return next;
-                      });
-                      void onPhotoNeeded(order, needed).catch(() => {
-                        setRequestedPhotoIds((current) => {
-                          const next = new Set(current);
-                          if (needed) next.delete(order.id);
-                          else next.add(order.id);
-                          return next;
-                        });
-                        toast.error("Could not update photo request");
-                      });
-                    }}
-                  />
-                  Request photo
-                </label>
-              )}
             </div>
+
+            {isTreasurer && order.items.length > 0 && (
+              <div className="space-y-1 border-t border-[#3D3330] px-3 py-2">
+                {order.items.map((item, index) => (
+                  <label
+                    className="flex items-center gap-2 text-[10px] text-[#9C8272]"
+                    key={item.id}
+                  >
+                    <input
+                      checked={requestedPhotoItemIds.has(item.id)}
+                      disabled={updatingPhotoItemIds.has(item.id)}
+                      onChange={(event) =>
+                        void updatePhotoRequests([item], event.target.checked)
+                      }
+                      type="checkbox"
+                    />
+                    <span className="min-w-0 flex-1 truncate">
+                      Request photo — Item {index + 1}: {item.description}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            )}
 
             {/* Expanded form */}
             {isOpen && (
@@ -3760,22 +3893,14 @@ export function OrdersPanel({
     router.refresh();
   }
 
-  async function updateIncomingPhotoRequest(
-    order: OrderRecord,
-    needed: boolean
-  ) {
-    const responses = await Promise.all(
-      order.items.map((item) =>
-        fetch(`/api/order-requests/${item.id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ photoNeeded: needed }),
-        })
-      )
-    );
-    const failed = responses.find((response) => !response.ok);
-    if (failed) {
-      const body = (await failed.json().catch(() => null)) as {
+  async function updateIncomingPhotoRequest(item: OrderItem, needed: boolean) {
+    const response = await fetch(`/api/order-requests/${item.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ photoNeeded: needed }),
+    });
+    if (!response.ok) {
+      const body = (await response.json().catch(() => null)) as {
         error?: string;
       } | null;
       throw new Error(body?.error ?? "Failed to update photo request");
@@ -4091,9 +4216,10 @@ export function OrdersPanel({
                   currentUserName={userName}
                   onApprove={(order) => updateIncomingOrder(order, "accepted")}
                   onDeny={(order) => updateIncomingOrder(order, "declined")}
-                  onPhotoNeeded={(order, needed) =>
-                    updateIncomingPhotoRequest(order, needed)
+                  onPhotoNeeded={(item, needed) =>
+                    updateIncomingPhotoRequest(item, needed)
                   }
+                  onPhotoRequestsUpdated={() => router.refresh()}
                   isTreasurer={isTreasurer}
                 />
                 {incomingReimbursements.length > 0 && (
