@@ -1,11 +1,27 @@
-echo '🪓🏗️👹 Preparing orc axes for the mighty project conquest! 👹🏗️🪓'
-echo 'Get ready for battle, this may take a while...'
-
-pnpm check ||
-(
-    echo "⚔️❌ Grargh, you have encountered an issue in your code. Check the orcish runes! ⚔️❌
-          Run pnpm check, make changes, and try the conquest again.";
-    false;
+node -e '
+const { execFileSync, spawnSync } = require("node:child_process");
+const stagedFiles = execFileSync(
+  "git",
+  ["diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"],
+  { encoding: "utf8" }
 )
+  .split("\0")
+  .filter((file) => /\.(?:css|js|jsx|json|jsonc|md|mdx|scss|ts|tsx)$/.test(file));
 
-echo '🎉 No problems found: initiating orcish conquest now.... ✨🚀🏹🛡️'
+if (stagedFiles.length === 0) {
+  process.exit(0);
+}
+
+const result = spawnSync(
+  "pnpm",
+  ["exec", "ultracite", "check", ...stagedFiles],
+  { stdio: "inherit" }
+);
+
+if (result.error) {
+  console.error(result.error);
+  process.exit(1);
+}
+
+process.exit(result.status ?? 1);
+'

@@ -80,7 +80,7 @@ async function sendEmailSafely({
   to: string;
   subject: string;
   react: ReactElement;
-}) {
+}): Promise<boolean> {
   if (!resend) {
     console.warn("Skipping email send due to missing/invalid email config", {
       hasResendApiKey: Boolean(process.env.RESEND_API_KEY),
@@ -88,7 +88,7 @@ async function sendEmailSafely({
       to,
       subject,
     });
-    return;
+    return false;
   }
 
   if (!senderEmail) {
@@ -98,7 +98,7 @@ async function sendEmailSafely({
       to,
       subject,
     });
-    return;
+    return false;
   }
 
   let html: string;
@@ -113,7 +113,7 @@ async function sendEmailSafely({
       subject,
       error,
     });
-    return;
+    return false;
   }
 
   try {
@@ -131,6 +131,7 @@ async function sendEmailSafely({
         subject,
         error,
       });
+      return false;
     }
   } catch (error) {
     console.error("Unexpected email send failure", {
@@ -138,17 +139,26 @@ async function sendEmailSafely({
       subject,
       error,
     });
+    return false;
   }
+
+  return true;
 }
 
 export const auth = betterAuth({
   emailVerification: {
     sendVerificationEmail: async ({ user, url }) => {
-      await sendEmailSafely({
+      const sent = await sendEmailSafely({
         to: user.email,
         subject: "Verify your email",
         react: VerifyEmail({ username: user.name, verifyUrl: url }),
       });
+
+      if (!sent) {
+        throw new Error(
+          "Unable to send the verification email. Please try again."
+        );
+      }
     },
     sendOnSignUp: true,
   },

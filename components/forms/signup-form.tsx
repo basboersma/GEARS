@@ -3,7 +3,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2 } from "lucide-react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import type { CSSProperties } from "react";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
@@ -56,8 +56,8 @@ const fieldInput: CSSProperties = {
 
 export function SignupForm() {
   const [isLoading, setIsLoading] = useState(false);
+  const [isResendingVerification, setIsResendingVerification] = useState(false);
 
-  const router = useRouter();
   const searchParams = useSearchParams();
   const invitationId = searchParams.get("invitationId");
   const callbackURL = invitationId
@@ -96,24 +96,56 @@ export function SignupForm() {
     }
   };
 
+  const resendVerificationEmail = async () => {
+    const email = z.string().email().safeParse(form.getValues("email").trim());
+    if (!email.success) {
+      toast.error("Enter a valid email address first.");
+      return;
+    }
+
+    setIsResendingVerification(true);
+    try {
+      const { error } = await authClient.sendVerificationEmail({
+        email: email.data,
+        callbackURL,
+      });
+
+      if (error) {
+        toast.error(
+          error.message || "Unable to resend the verification email."
+        );
+      } else {
+        toast.success(
+          "Verification email sent. Check your inbox and spam folder."
+        );
+      }
+    } catch {
+      toast.error("Unable to resend the verification email. Please try again.");
+    } finally {
+      setIsResendingVerification(false);
+    }
+  };
+
   async function onSubmit(values: z.infer<typeof formSchema>) {
     setIsLoading(true);
-    const { success, message } = await signUp(
-      values.email,
-      values.password,
-      values.username
-    );
-    if (success) {
-      toast.success(
-        invitationId
-          ? `${message as string} Please check your email for verification, then use the invitation link again to join.`
-          : `${message as string} Please check your email for verification.`
+    try {
+      const { success, message } = await signUp(
+        values.email,
+        values.password,
+        values.username
       );
-      router.push("/dashboard");
-    } else {
-      toast.error(message as string);
+      if (success) {
+        toast.success(
+          invitationId
+            ? `${message as string} Please check your email for verification, then use the invitation link again to join.`
+            : `${message as string} Please check your email for verification.`
+        );
+      } else {
+        toast.error(message as string);
+      }
+    } finally {
+      setIsLoading(false);
     }
-    setIsLoading(false);
   }
 
   return (
@@ -262,6 +294,32 @@ export function SignupForm() {
           >
             {isLoading ? <Loader2 className="size-4 animate-spin" /> : "Signup"}
           </button>
+          <button
+            disabled={isLoading || isResendingVerification}
+            onClick={resendVerificationEmail}
+            style={{
+              display: "block",
+              width: "100%",
+              marginTop: 16,
+              padding: 0,
+              background: "transparent",
+              border: 0,
+              fontFamily: "var(--font-open-sans), sans-serif",
+              fontSize: 14,
+              fontWeight: 600,
+              color: "#E07056",
+              cursor:
+                isLoading || isResendingVerification ? "default" : "pointer",
+              opacity: isLoading || isResendingVerification ? 0.65 : 1,
+            }}
+            type="button"
+          >
+            {isResendingVerification ? (
+              <Loader2 className="mx-auto size-4 animate-spin" />
+            ) : (
+              "Resend verification email"
+            )}
+          </button>
         </form>
 
         {/* login link */}
@@ -275,10 +333,7 @@ export function SignupForm() {
           }}
         >
           Already have an account?{" "}
-          <Link
-            href={loginHref}
-            style={{ color: "#E07056", fontWeight: 600 }}
-          >
+          <Link href={loginHref} style={{ color: "#E07056", fontWeight: 600 }}>
             Login
           </Link>
         </p>
