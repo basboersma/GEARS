@@ -30,6 +30,11 @@ const CONTACTS = [
     email: "extern@gearsnl.org",
     line: "Partners, sponsors",
   },
+  {
+    role: "PR",
+    email: "pr@gearsnl.org",
+    line: "Promotion, socials",
+  },
 ];
 
 const STEP = 360 / CONTACTS.length; //degrees between two roles
@@ -86,7 +91,7 @@ export function ContactGear() {
         className="contact-gear-big"
         style={{ rotate: `${-turn * STEP}deg` }}
       >
-        {/*holes sit between the five roles*/}
+        {/*holes sit between the six roles*/}
         <Image alt="" height={200} src="/contact/gear-big.svg" width={200} />
 
         {CONTACTS.map((contact, index) => (
