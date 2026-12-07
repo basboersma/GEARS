@@ -57,6 +57,7 @@ const fieldInput: CSSProperties = {
 export function SignupForm() {
   const [isLoading, setIsLoading] = useState(false);
   const [isResendingVerification, setIsResendingVerification] = useState(false);
+  const [hasAttemptedSignup, setHasAttemptedSignup] = useState(false);
 
   const searchParams = useSearchParams();
   const invitationId = searchParams.get("invitationId");
@@ -115,8 +116,8 @@ export function SignupForm() {
           error.message || "Unable to resend the verification email."
         );
       } else {
-        toast.success(
-          "Verification email sent. Check your inbox and spam folder."
+        toast.message(
+          "Verification request processed. Check your inbox and spam folder shortly."
         );
       }
     } catch {
@@ -137,13 +138,14 @@ export function SignupForm() {
       if (success) {
         toast.success(
           invitationId
-            ? `${message as string} Please check your email for verification, then use the invitation link again to join.`
-            : `${message as string} Please check your email for verification.`
+            ? "Account created. Check your email and spam folder for a verification message, then use the invitation link again to join."
+            : "Account created. Check your email and spam folder for a verification message."
         );
       } else {
         toast.error(message as string);
       }
     } finally {
+      setHasAttemptedSignup(true);
       setIsLoading(false);
     }
   }
@@ -294,32 +296,34 @@ export function SignupForm() {
           >
             {isLoading ? <Loader2 className="size-4 animate-spin" /> : "Signup"}
           </button>
-          <button
-            disabled={isLoading || isResendingVerification}
-            onClick={resendVerificationEmail}
-            style={{
-              display: "block",
-              width: "100%",
-              marginTop: 16,
-              padding: 0,
-              background: "transparent",
-              border: 0,
-              fontFamily: "var(--font-open-sans), sans-serif",
-              fontSize: 14,
-              fontWeight: 600,
-              color: "#E07056",
-              cursor:
-                isLoading || isResendingVerification ? "default" : "pointer",
-              opacity: isLoading || isResendingVerification ? 0.65 : 1,
-            }}
-            type="button"
-          >
-            {isResendingVerification ? (
-              <Loader2 className="mx-auto size-4 animate-spin" />
-            ) : (
-              "Resend verification email"
-            )}
-          </button>
+          {hasAttemptedSignup && (
+            <button
+              disabled={isLoading || isResendingVerification}
+              onClick={resendVerificationEmail}
+              style={{
+                display: "block",
+                width: "100%",
+                marginTop: 16,
+                padding: 0,
+                background: "transparent",
+                border: 0,
+                fontFamily: "var(--font-open-sans), sans-serif",
+                fontSize: 14,
+                fontWeight: 600,
+                color: "#E07056",
+                cursor:
+                  isLoading || isResendingVerification ? "default" : "pointer",
+                opacity: isLoading || isResendingVerification ? 0.65 : 1,
+              }}
+              type="button"
+            >
+              {isResendingVerification ? (
+                <Loader2 className="mx-auto size-4 animate-spin" />
+              ) : (
+                "Resend verification email"
+              )}
+            </button>
+          )}
         </form>
 
         {/* login link */}

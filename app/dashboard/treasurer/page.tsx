@@ -23,7 +23,7 @@ export default async function TreasurerPage({
   const memberships = await db.query.member.findMany({
     where: and(
       eq(member.userId, user.id),
-      inArray(member.role, ["admin", "treasurer"])
+      inArray(member.role, ["admin", "board", "treasurer"])
     ),
     columns: { organizationId: true, role: true },
   });
@@ -32,15 +32,22 @@ export default async function TreasurerPage({
     redirect("/dashboard");
   }
 
-  const organizationIds = memberships.map(
-    (membership) => membership.organizationId
-  );
   const isAdmin = memberships.some((membership) => membership.role === "admin");
+  const isBoardMember = memberships.some(
+    (membership) => membership.role === "board"
+  );
+  const allOrganizations = await getOrganizations();
+  const organizationIds = isBoardMember
+    ? allOrganizations.map((organization) => organization.id)
+    : memberships.map((membership) => membership.organizationId);
+  let viewerRole: "admin" | "board" | "treasurer" = "treasurer";
+  if (isAdmin) {
+    viewerRole = "admin";
+  } else if (isBoardMember) {
+    viewerRole = "board";
+  }
 
-  const [dashboardData, allOrganizations] = await Promise.all([
-    getTreasurerDashboardData(organizationIds),
-    getOrganizations(),
-  ]);
+  const dashboardData = await getTreasurerDashboardData(organizationIds);
   const allowedOrganizationIds = new Set(organizationIds);
   const organizations = allOrganizations.filter((organization) =>
     allowedOrganizationIds.has(organization.id)
@@ -64,7 +71,7 @@ export default async function TreasurerPage({
         organizations={organizations}
         userEmail={user.email}
         userName={user.name}
-        viewerRole={isAdmin ? "admin" : "treasurer"}
+        viewerRole={viewerRole}
       >
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden p-4">
           <OrdersPanel
