@@ -4204,10 +4204,18 @@ export function OrdersPanel({
       }),
     });
     if (!response.ok) {
-      const body = (await response.json().catch(() => null)) as {
-        error?: string;
-      } | null;
-      throw new Error(body?.error ?? "Failed to review grouped order");
+      const responseBody = await response.text();
+      let message: string | undefined;
+      try {
+        const body = JSON.parse(responseBody) as { error?: string };
+        message = body.error;
+      } catch {
+        message = undefined;
+      }
+      throw new Error(
+        message ??
+          `Failed to review grouped order (HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""})`
+      );
     }
     router.refresh();
   }

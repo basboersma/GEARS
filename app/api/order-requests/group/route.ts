@@ -198,25 +198,33 @@ export async function POST(request: Request) {
     sql`, `
   );
 
-  await db.execute(sql`
-    UPDATE "order_request"
-    SET
-      "grouped_id" = ${groupedId},
-      "additional_costs" = CASE "id"
-        ${additionalCostCases}
-      END,
-      "finalized" = CASE "id"
-        ${finalizedCases}
-      END,
-      "status" = ${decision}::order_request_status,
-      "accepted" = ${decision === "accepted" ? "accepted" : "denied"}::order_acceptance_status,
-      "approved_by" = CASE
-        WHEN ${decision === "accepted"} THEN ${session.user.name}
-        ELSE "approved_by"
-      END,
-      "updated_at" = ${new Date()}
-    WHERE "id" IN (${ids})
-  `);
+  try {
+    await db.execute(sql`
+      UPDATE "order_request"
+      SET
+        "grouped_id" = ${groupedId},
+        "additional_costs" = CASE "id"
+          ${additionalCostCases}
+        END,
+        "finalized" = CASE "id"
+          ${finalizedCases}
+        END,
+        "status" = ${decision}::order_request_status,
+        "accepted" = ${decision === "accepted" ? "accepted" : "denied"}::order_acceptance_status,
+        "approved_by" = CASE
+          WHEN ${decision === "accepted"} THEN ${session.user.name}
+          ELSE "approved_by"
+        END,
+        "updated_at" = ${new Date()}
+      WHERE "id" IN (${ids})
+    `);
+  } catch (error) {
+    console.error("Failed to save grouped order review", error);
+    return NextResponse.json(
+      { error: "Could not save grouped order review. Check application logs." },
+      { status: 500 }
+    );
+  }
 
   return NextResponse.json({ success: true, groupedId });
 }
