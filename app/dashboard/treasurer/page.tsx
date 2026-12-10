@@ -12,6 +12,7 @@ import {
   boardPermissionRequest,
   boardPermissionVote,
   member,
+  organizationDepartment,
   organization as organizationTable,
   user as userTable,
 } from "@/db/schema";
@@ -282,6 +283,26 @@ export default async function TreasurerPage({
     requestOrganization,
     teamOrganizations,
   } = await getDashboardOrganizations(access, request, user.id);
+  const departmentRows = teamOrganizations.length
+    ? await db
+        .select({
+          organizationId: organizationDepartment.organizationId,
+          name: organizationDepartment.name,
+        })
+        .from(organizationDepartment)
+        .where(
+          inArray(
+            organizationDepartment.organizationId,
+            teamOrganizations.map(({ id }) => id)
+          )
+        )
+    : [];
+  const committeesWithDepartments = teamOrganizations.map((committee) => ({
+    ...committee,
+    departments: departmentRows
+      .filter((department) => department.organizationId === committee.id)
+      .map(({ name }) => name),
+  }));
   const approvalProps = await getApprovalProps(
     request,
     requestOrganization,
@@ -306,7 +327,7 @@ export default async function TreasurerPage({
             <OrdersPanel
               data={{ total: 0, spent: 0, departments: [] }}
               mode="treasurer"
-              teamOrganizations={teamOrganizations}
+              teamOrganizations={committeesWithDepartments}
               userName={user.name}
             />
           )}

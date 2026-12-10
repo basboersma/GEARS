@@ -57,6 +57,8 @@ interface Reimbursement {
   invoiceDataUrl: string | null;
   isPast: boolean;
   imageUrl?: string;
+  imageFullUrl?: string;
+  attachmentLinks?: { label: string; url: string }[];
   ibanNumber?: string;
 }
 
@@ -120,6 +122,7 @@ interface OrderItem {
   photoUploaded: boolean;
   invoiceUploaded: boolean;
   invoiceAdded: boolean;
+  attachmentLinks?: { label: string; url: string }[];
 }
 interface OrderRecord {
   id: string;
@@ -2739,7 +2742,7 @@ function OrderOverviewList({
         </span>
         {showOrganization && (
           <span className="text-[10px] text-[#9C8272] shrink-0">
-            {order.organizationName ?? "Unknown organization"}
+            {order.organizationName ?? "Unknown committee"}
           </span>
         )}
         <span className="text-[10px] text-[#9C8272] shrink-0">
@@ -3937,6 +3940,14 @@ export function OrdersPanel({
           existing.attachments = Array.from(
             new Set([...existing.attachments, ...attachmentLabels])
           );
+          existing.attachmentLinks = Array.from(
+            new Map(
+              [
+                ...(existing.attachmentLinks ?? []),
+                ...(item.attachmentLinks ?? []),
+              ].map((attachment) => [attachment.url, attachment])
+            ).values()
+          );
           existing.details.push(...itemDetails);
           existing.subtitle = `${existing.itemCount} order items`;
         } else {
@@ -3945,12 +3956,14 @@ export function OrdersPanel({
             kind: "order",
             organizationId: order.organizationId,
             organizationName: order.organizationName ?? "Committee",
+            department: order.department || "",
             title: order.name,
             subtitle: item.description,
             amount: item.pricePerPiece * item.quantity + item.additionalCosts,
             date: order.submittedAt,
             submittedBy: order.submittedBy,
             attachments: attachmentLabels,
+            attachmentLinks: item.attachmentLinks ?? [],
             details: itemDetails,
             link: item.link || undefined,
             itemCount: item.groupedId ? 1 : undefined,
@@ -3973,12 +3986,15 @@ export function OrdersPanel({
           orderRecords.find(
             (order) => order.organizationId === reimbursement.organizationId
           )?.organizationName ?? "Committee",
+        department: reimbursement.department || "",
         title: reimbursement.orderName || reimbursement.name,
         subtitle: `${reimbursement.name} · ${reimbursement.submittedBy}`,
         amount: reimbursement.pricePerPiece * reimbursement.quantity,
         date: reimbursement.submittedAt,
         submittedBy: reimbursement.submittedBy,
         imageUrl: reimbursement.imageUrl,
+        imageFullUrl: reimbursement.imageFullUrl,
+        attachmentLinks: reimbursement.attachmentLinks ?? [],
         link: reimbursement.link,
         attachments: [
           reimbursement.imageUrl
@@ -4723,11 +4739,14 @@ export function OrdersPanel({
             )}
             {tab === "reconcile" && isTreasurer && (
               <PaymentReconciliation
-                committees={teamOrganizations.map(({ id, name, budget }) => ({
-                  id,
-                  name,
-                  budget,
-                }))}
+                committees={teamOrganizations.map(
+                  ({ id, name, budget, departments }) => ({
+                    id,
+                    name,
+                    budget,
+                    departments: departments ?? [],
+                  })
+                )}
                 components={reconciliationComponents}
               />
             )}
@@ -4742,7 +4761,7 @@ export function OrdersPanel({
                       filteredPastOrders.reduce(
                         (groups, order) => {
                           const organization =
-                            order.organizationName ?? "Unknown organization";
+                            order.organizationName ?? "Unknown committee";
                           const year = new Date(
                             order.submittedAt
                           ).getFullYear();

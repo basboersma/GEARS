@@ -13,12 +13,15 @@ export interface ReconciliationComponent {
   kind: "order" | "reimbursement";
   organizationId?: string;
   organizationName: string;
+  department: string;
   title: string;
   subtitle: string;
   amount: number;
   date: string;
   submittedBy: string;
   imageUrl?: string;
+  imageFullUrl?: string;
+  attachmentLinks?: { label: string; url: string }[];
   link?: string;
   attachments: string[];
   details: string[];
@@ -29,174 +32,19 @@ interface CommitteeBudget {
   id: string;
   name: string;
   budget: number;
+  departments: string[];
 }
 
 const EMPTY_MATCHES: Record<string, string[]> = {};
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const INITIAL_VISIBLE_ROWS = 100;
-const FIRST_LINE_BREAK = /\r?\n/;
 const ISO_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}/;
-const UTF8_BOM = /^\uFEFF/;
-const CURRENCY_SPACES = /[€\s]/g;
-const DOTS = /\./g;
-const INVALID_AMOUNT_CHARACTERS = /[^0-9.+-]/g;
-
-function countDelimiter(line: string, delimiter: string) {
-  let count = 0;
-  let quoted = false;
-  for (const character of line) {
-    if (character === '"') {
-      quoted = !quoted;
-    } else if (!quoted && character === delimiter) {
-      count++;
-    }
-  }
-  return count;
-}
-
-function parseCsvRecords(csv: string): string[][] {
-  const firstLine = csv.split(FIRST_LINE_BREAK, 1)[0] ?? "";
-  const delimiter = [",", ";", "\t"].reduce(
-    (best, candidate) => {
-      const count = countDelimiter(firstLine, candidate);
-      return count > best.count ? { delimiter: candidate, count } : best;
-    },
-    { delimiter: ",", count: -1 }
-  ).delimiter;
-  return parseDelimitedRows(csv, delimiter);
-}
-
-function parseDelimitedRows(csv: string, delimiter: string): string[][] {
-  const records: string[][] = [];
-  let record: string[] = [];
-  let field = "";
-  let quoted = false;
-
-  for (let index = 0; index < csv.length; index++) {
-    const character = csv[index];
-    if (character === '"') {
-      if (quoted && csv[index + 1] === '"') {
-        field += '"';
-        index++;
-      } else {
-        quoted = !quoted;
-      }
-      continue;
-    }
-    if (quoted) {
-      field += character;
-      continue;
-    }
-    if (character === delimiter) {
-      record.push(field);
-      field = "";
-      continue;
-    }
-    if (character === "\n" || character === "\r") {
-      if (character === "\r" && csv[index + 1] === "\n") {
-        index++;
-      }
-      record.push(field);
-      if (record.some((value) => value.trim())) {
-        records.push(record);
-      }
-      record = [];
-      field = "";
-      continue;
-    }
-    field += character;
-  }
-  record.push(field);
-  if (record.some((value) => value.trim())) {
-    records.push(record);
-  }
-  if (quoted) {
-    throw new Error("The CSV contains an unclosed quoted field.");
-  }
-  return records;
-}
-
-function parseAmount(value: string): number | null {
-  let normalized = value.trim().replace(CURRENCY_SPACES, "");
-  if (!normalized) {
-    return null;
-  }
-  const comma = normalized.lastIndexOf(",");
-  const period = normalized.lastIndexOf(".");
-  if (comma >= 0 && period >= 0) {
-    const decimalSeparator = comma > period ? "," : ".";
-    const thousandsSeparator = decimalSeparator === "," ? "." : ",";
-    normalized = normalized
-      .split(thousandsSeparator)
-      .join("")
-      .replace(decimalSeparator, ".");
-  } else if (comma >= 0) {
-    normalized = normalized.replace(DOTS, "").replace(",", ".");
-  }
-  const amount = Number(normalized.replace(INVALID_AMOUNT_CHARACTERS, ""));
-  return Number.isFinite(amount) ? amount : null;
-}
-
-function readPaymentCsv(contents: string): TreasurerPaymentTransaction[] {
-  const records = parseCsvRecords(contents.replace(UTF8_BOM, ""));
-  const headers = records[0]?.map((header) => header.trim().toLowerCase());
-  if (!headers?.length) {
-    throw new Error("The selected CSV file is empty.");
-  }
-  const column = (...names: string[]) =>
-    headers.findIndex((header) => names.includes(header));
-  const dateIndex = column("datum", "date");
-  const amountIndex = column("bedrag", "amount");
-  if (dateIndex < 0 || amountIndex < 0) {
-    throw new Error(
-      'Could not find the required "Datum" and "Bedrag" columns in this CSV.'
-    );
-  }
-  const counterpartyIndex = column("naam tegenpartij", "counterparty name");
-  const ibanIndex = column("tegenrekening iban/bban", "counterparty iban");
-  const referenceIndex = column(
-    "betalingskenmerk",
-    "transactiereferentie",
-    "volgnr",
-    "reference"
-  );
-  const descriptionIndices = [
-    column("omschrijving-1", "description-1"),
-    column("omschrijving-2", "description-2"),
-    column("omschrijving-3", "description-3"),
-  ].filter((index) => index >= 0);
-
-  return records.slice(1).map((record, index) => {
-    const date = record[dateIndex]?.trim() ?? "";
-    const amountText = record[amountIndex] ?? "";
-    const amount = parseAmount(amountText);
-    if (!date || amount === null) {
-      throw new Error(
-        `CSV row ${index + 2} is missing a date or has an invalid amount.`
-      );
-    }
-    const reference =
-      (referenceIndex >= 0 ? record[referenceIndex]?.trim() : "") || "";
-    const description = descriptionIndices
-      .map((columnIndex) => record[columnIndex]?.trim() ?? "")
-      .filter(Boolean)
-      .join(" · ");
-    const counterpartyIban =
-      (ibanIndex >= 0 ? record[ibanIndex]?.trim() : "") || "";
-    return {
-      id: `${index + 1}:${date}:${amount}:${reference}`,
-      date,
-      amount,
-      counterparty:
-        (counterpartyIndex >= 0 ? record[counterpartyIndex]?.trim() : "") ||
-        "Unknown counterparty",
-      counterpartyIban,
-      description,
-      reference,
-    };
-  });
-}
-
+const DUTCH_DATE_REGEX = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/;
+const DATE_RANGE_REGEX =
+  /(\d{1,2})\/(\d{1,2})\/(\d{4})\s*-\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/;
+const DATE_RANGE_SEARCH_REGEX =
+  /\d{1,2}\/\d{1,2}\/\d{4}\s*-\s*\d{1,2}\/\d{1,2}\/\d{4}/;
+const WHITESPACE_REGEX = /\s+/;
 function formatAmount(amount: number) {
   return new Intl.NumberFormat("nl-NL", {
     style: "currency",
@@ -212,12 +60,71 @@ function formatDate(value: string) {
 }
 
 function dateKey(value: string) {
+  const dutchDate = value.match(DUTCH_DATE_REGEX);
+  if (dutchDate) {
+    const [, day, month, year] = dutchDate;
+    return `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
+  }
   const isoDate = value.match(ISO_DATE_PREFIX)?.[0];
   if (isoDate) {
     return isoDate;
   }
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toISOString().slice(0, 10);
+}
+
+function parseDate(value: string) {
+  const normalized = dateKey(value);
+  const date = new Date(normalized);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function dateRange(query: string) {
+  const match = query.match(DATE_RANGE_REGEX);
+  if (!match) {
+    return null;
+  }
+  const [, fromDay, fromMonth, fromYear, toDay, toMonth, toYear] = match;
+  const from = new Date(
+    Date.UTC(Number(fromYear), Number(fromMonth) - 1, Number(fromDay))
+  );
+  const to = new Date(
+    Date.UTC(Number(toYear), Number(toMonth) - 1, Number(toDay))
+  );
+  if (
+    Number.isNaN(from.getTime()) ||
+    Number.isNaN(to.getTime()) ||
+    from.getUTCDate() !== Number(fromDay) ||
+    from.getUTCMonth() !== Number(fromMonth) - 1 ||
+    to.getUTCDate() !== Number(toDay) ||
+    to.getUTCMonth() !== Number(toMonth) - 1 ||
+    from > to
+  ) {
+    return null;
+  }
+  return { from, to };
+}
+
+function matchesSearch(query: string, value: string, date: string) {
+  const range = dateRange(query);
+  if (range) {
+    const parsedDate = parseDate(date);
+    if (
+      !parsedDate ||
+      parsedDate < range.from ||
+      parsedDate > new Date(range.to.getTime() + 86_399_999)
+    ) {
+      return false;
+    }
+  }
+  const terms = query
+    .replace(DATE_RANGE_SEARCH_REGEX, "")
+    .trim()
+    .toLowerCase()
+    .split(WHITESPACE_REGEX)
+    .filter(Boolean);
+  const normalizedValue = value.toLowerCase();
+  return terms.every((term) => normalizedValue.includes(term));
 }
 
 function formatCurrency(value: number) {
@@ -246,6 +153,163 @@ async function saveState(state: TreasurerPaymentState) {
     } | null;
     throw new Error(body?.error ?? "Could not save payment reconciliation.");
   }
+}
+
+interface BalanceExportRow {
+  date: string;
+  counterparty: string;
+  amount: number;
+  description: string;
+  reference: string;
+  items: { title: string; department: string; amount: number }[];
+  attachmentLinks: { label: string; url: string }[];
+}
+
+interface BalanceExportCommittee {
+  id: string;
+  name: string;
+  departments: Map<string, { name: string; rows: BalanceExportRow[] }>;
+}
+
+function addBalanceExportRow(
+  groups: Map<string, BalanceExportCommittee>,
+  committeeId: string,
+  committeeName: string,
+  departmentName: string,
+  row: BalanceExportRow
+) {
+  const committee = groups.get(committeeId) ?? {
+    id: committeeId,
+    name: committeeName,
+    departments: new Map(),
+  };
+  const department = committee.departments.get(departmentName) ?? {
+    name: departmentName,
+    rows: [],
+  };
+  department.rows.push(row);
+  committee.departments.set(departmentName, department);
+  groups.set(committeeId, committee);
+}
+
+function addUnmatchedPaymentRow(
+  groups: Map<string, BalanceExportCommittee>,
+  payment: TreasurerPaymentTransaction,
+  organizationId: string,
+  selectedCommittee: CommitteeBudget | undefined
+) {
+  const assignedCommittee =
+    organizationId !== "all" && selectedCommittee
+      ? selectedCommittee
+      : { id: "__unassigned__", name: "Unassigned transactions" };
+  addBalanceExportRow(
+    groups,
+    assignedCommittee.id,
+    assignedCommittee.name,
+    "Unassigned",
+    {
+      date: payment.date,
+      counterparty: payment.counterparty,
+      amount: payment.amount,
+      description: payment.description,
+      reference: payment.reference,
+      items: [],
+      attachmentLinks: [],
+    }
+  );
+}
+
+function addLinkedPaymentRows(
+  groups: Map<string, BalanceExportCommittee>,
+  payment: TreasurerPaymentTransaction,
+  linkedComponents: ReconciliationComponent[],
+  committees: CommitteeBudget[]
+) {
+  const departments = new Map<string, ReconciliationComponent[]>();
+  for (const component of linkedComponents) {
+    const key = `${component.organizationId ?? ""}\u0000${component.department || "Unassigned"}`;
+    departments.set(key, [...(departments.get(key) ?? []), component]);
+  }
+  const getWeight = (component: ReconciliationComponent) =>
+    Math.max(component.amount, 0.01);
+  const totalWeight = linkedComponents.reduce(
+    (sum, component) => sum + getWeight(component),
+    0
+  );
+  for (const [key, componentsInDepartment] of departments) {
+    const [committeeId = "", departmentName = "Unassigned"] =
+      key.split("\u0000");
+    const committee = committees.find(({ id }) => id === committeeId);
+    const allocation =
+      componentsInDepartment.reduce(
+        (sum, component) => sum + getWeight(component),
+        0
+      ) / totalWeight;
+    addBalanceExportRow(
+      groups,
+      committeeId,
+      committee?.name ?? "Committee",
+      departmentName,
+      {
+        date: payment.date,
+        counterparty: payment.counterparty,
+        amount: payment.amount * allocation,
+        description: payment.description,
+        reference: payment.reference,
+        items: componentsInDepartment.map((component) => ({
+          title: component.title,
+          department: component.department || "Unassigned",
+          amount: component.amount,
+        })),
+        attachmentLinks: componentsInDepartment.flatMap(
+          (component) => component.attachmentLinks ?? []
+        ),
+      }
+    );
+  }
+}
+
+function buildBalanceExportCommittees({
+  transactions,
+  matches,
+  componentById,
+  isComponentVisible,
+  organizationId,
+  selectedCommittee,
+  committees,
+}: {
+  transactions: TreasurerPaymentTransaction[];
+  matches: Record<string, string[]>;
+  componentById: Map<string, ReconciliationComponent>;
+  isComponentVisible: (component: ReconciliationComponent) => boolean;
+  organizationId: string;
+  selectedCommittee: CommitteeBudget | undefined;
+  committees: CommitteeBudget[];
+}) {
+  const groups = new Map<string, BalanceExportCommittee>();
+  for (const payment of transactions) {
+    const linkedComponents = (matches[payment.id] ?? [])
+      .map((id) => componentById.get(id))
+      .filter(
+        (component): component is ReconciliationComponent =>
+          component !== undefined && isComponentVisible(component)
+      );
+    if (linkedComponents.length) {
+      addLinkedPaymentRows(groups, payment, linkedComponents, committees);
+    } else {
+      addUnmatchedPaymentRow(
+        groups,
+        payment,
+        organizationId,
+        selectedCommittee
+      );
+    }
+  }
+  return Array.from(groups.values()).map((committee) => ({
+    id: committee.id,
+    name: committee.name,
+    departments: Array.from(committee.departments.values()),
+  }));
 }
 
 function PaymentCard({
@@ -467,14 +531,36 @@ function ComponentDetailsPopup({
           </button>
         </div>
         {component.imageUrl && (
-          <Image
-            alt={`Receipt for ${component.title}`}
-            className="mt-5 max-h-80 w-full rounded-xl border border-[#3D3330] object-contain"
-            height={480}
-            src={component.imageUrl}
-            unoptimized
-            width={720}
-          />
+          <a
+            href={component.imageFullUrl ?? component.imageUrl}
+            rel="noreferrer"
+            target="_blank"
+            title="Open the full-resolution attachment"
+          >
+            <Image
+              alt={`Receipt for ${component.title}`}
+              className="mt-5 max-h-80 w-full rounded-xl border border-[#3D3330] object-contain"
+              height={480}
+              src={component.imageUrl}
+              unoptimized
+              width={720}
+            />
+          </a>
+        )}
+        {component.attachmentLinks && component.attachmentLinks.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {component.attachmentLinks.map((attachment) => (
+              <a
+                className="rounded-lg border border-[#3D3330] px-3 py-2 text-[#B39AFF] text-xs underline underline-offset-2"
+                href={attachment.url}
+                key={`${attachment.label}:${attachment.url}`}
+                rel="noreferrer"
+                target="_blank"
+              >
+                Open {attachment.label}
+              </a>
+            ))}
+          </div>
         )}
         <div className="mt-5 grid gap-3 sm:grid-cols-2">
           {[
@@ -543,7 +629,7 @@ export function PaymentReconciliation({
   const [paymentSearch, setPaymentSearch] = useState("");
   const [itemSearch, setItemSearch] = useState("");
   const [organizationId, setOrganizationId] = useState("all");
-  const [componentType, setComponentType] = useState("all");
+  const [department, setDepartment] = useState("all");
   const [selectedPaymentId, setSelectedPaymentId] = useState<string | null>(
     null
   );
@@ -551,9 +637,9 @@ export function PaymentReconciliation({
     useState<ReconciliationComponent | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [visibleRows, setVisibleRows] = useState(INITIAL_VISIBLE_ROWS);
-  const [replacementFile, setReplacementFile] = useState<File | null>(null);
   const [selectedComponentId, setSelectedComponentId] = useState<string | null>(
     null
   );
@@ -608,42 +694,63 @@ export function PaymentReconciliation({
         .sort((left, right) => left[1].localeCompare(right[1])),
     [committees]
   );
-  const normalizedPaymentSearch = paymentSearch.trim().toLowerCase();
-  const normalizedItemSearch = itemSearch.trim().toLowerCase();
-  const filteredTransactions = transactions.filter((payment) =>
-    normalizedPaymentSearch
-      ? [
+  const filteredTransactions = transactions
+    .filter((payment) =>
+      matchesSearch(
+        paymentSearch,
+        [
           payment.counterparty,
           payment.counterpartyIban,
           payment.description,
           payment.reference,
           payment.date,
           String(payment.amount),
-        ]
-          .join(" ")
-          .toLowerCase()
-          .includes(normalizedPaymentSearch)
-      : true
-  );
+        ].join(" "),
+        payment.date
+      )
+    )
+    .sort((left, right) => {
+      if (left.id === selectedPaymentId) {
+        return -1;
+      }
+      if (right.id === selectedPaymentId) {
+        return 1;
+      }
+      const leftLinked = (matches[left.id] ?? []).length > 0;
+      const rightLinked = (matches[right.id] ?? []).length > 0;
+      return Number(leftLinked) - Number(rightLinked);
+    });
   const visibleTransactions = filteredTransactions.slice(0, visibleRows);
   const activePayment = transactions.find(
     (payment) => payment.id === selectedPaymentId
   );
   const matchedIds = new Set(Object.values(matches).flat());
+  const selectedCommittee = committees.find(
+    (committee) => committee.id === organizationId
+  );
+  const departmentOptions = Array.from(
+    new Set(
+      (selectedCommittee
+        ? selectedCommittee.departments
+        : committees.flatMap((committee) => committee.departments)
+      ).filter(Boolean)
+    )
+  ).sort((left, right) => left.localeCompare(right));
   const componentMatchesFilters = (component: ReconciliationComponent) =>
     (organizationId === "all" || component.organizationId === organizationId) &&
-    (componentType === "all" || component.kind === componentType) &&
-    (!normalizedItemSearch ||
+    (department === "all" || component.department === department) &&
+    matchesSearch(
+      itemSearch,
       [
         component.title,
         component.subtitle,
         component.organizationName,
+        component.department,
         component.submittedBy,
         component.attachments.join(" "),
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(normalizedItemSearch));
+      ].join(" "),
+      component.date
+    );
   const availableComponents = components.filter((component) => {
     return !matchedIds.has(component.id) && componentMatchesFilters(component);
   });
@@ -658,9 +765,6 @@ export function PaymentReconciliation({
             Math.abs(Math.abs(activePayment.amount) - right.amount)
         )
     : [];
-  const selectedCommittee = committees.find(
-    (committee) => committee.id === organizationId
-  );
   const totalTransactionValue = transactions
     .filter((transaction) => {
       if (organizationId === "all") {
@@ -695,7 +799,7 @@ export function PaymentReconciliation({
     }
   }
 
-  async function handleUpload(file: File | undefined, replace = false) {
+  async function handleUpload(file: File | undefined) {
     if (!file) {
       return;
     }
@@ -707,28 +811,107 @@ export function PaymentReconciliation({
       toast.error("The CSV file must be 10 MB or smaller.");
       return;
     }
-    if (transactions.length > 0 && !replace) {
-      setReplacementFile(file);
-      return;
-    }
     try {
-      const parsedTransactions = readPaymentCsv(await file.text());
-      if (parsedTransactions.length === 0) {
-        throw new Error("No payment rows were found in this CSV.");
+      const formData = new FormData();
+      formData.append("file", file);
+      const response = await fetch(
+        "/api/treasurer/payment-reconciliation/import",
+        { method: "POST", body: formData }
+      );
+      if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(body?.error ?? "Could not import the CSV file.");
       }
+      const result = (await response.json()) as {
+        transactions: TreasurerPaymentTransaction[];
+        masterAddedCount: number;
+      };
+      const transactionsById = new Map(
+        [...transactions, ...result.transactions].map((transaction) => [
+          transaction.id,
+          transaction,
+        ])
+      );
       const saved = await persist({
         filename: file.name,
-        transactions: parsedTransactions,
-        matches: EMPTY_MATCHES,
+        transactions: Array.from(transactionsById.values()),
+        matches,
       });
       if (saved) {
-        setReplacementFile(null);
         setSelectedComponentId(null);
+        toast.success(
+          `Imported ${result.transactions.length} transactions; ${result.masterAddedCount} were new to the master file.`
+        );
       }
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Could not read the CSV file."
       );
+    }
+  }
+
+  async function exportBalance() {
+    if (!filteredTransactions.length) {
+      toast.error("No transactions match the current search.");
+      return;
+    }
+    const committeesForExport = buildBalanceExportCommittees({
+      transactions: filteredTransactions,
+      matches,
+      componentById,
+      isComponentVisible: componentMatchesFilters,
+      organizationId,
+      selectedCommittee,
+      committees,
+    });
+    if (!committeesForExport.length) {
+      toast.error("No transactions with a committee could be exported.");
+      return;
+    }
+    const dateValues = filteredTransactions
+      .map(({ date }) => dateKey(date))
+      .sort();
+    const title = `${dateValues[0]}-${dateValues.at(-1)}`;
+    setExporting(true);
+    try {
+      const response = await fetch(
+        "/api/treasurer/payment-reconciliation/export",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title,
+            transactionIds: filteredTransactions.map(({ id }) => id),
+            committees: committeesForExport,
+          }),
+        }
+      );
+      const body = (await response.json().catch(() => null)) as {
+        error?: string;
+        file?: { name: string; url?: string };
+      } | null;
+      if (!(response.ok && body?.file)) {
+        throw new Error(body?.error ?? "Could not generate the balance file.");
+      }
+      if (body.file.url) {
+        toast.success(`Balance saved: ${body.file.name}`, {
+          action: {
+            label: "Open",
+            onClick: () =>
+              window.open(body.file?.url, "_blank", "noopener,noreferrer"),
+          },
+        });
+      } else {
+        toast.success(`Balance saved: ${body.file.name}`);
+      }
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not generate balance."
+      );
+    } finally {
+      setExporting(false);
     }
   }
 
@@ -771,12 +954,15 @@ export function PaymentReconciliation({
 
   return (
     <div className="flex min-h-full flex-col gap-5">
-      <div className="grid gap-2 rounded-xl border border-[#3D3330] bg-[#1A1919] p-3 sm:grid-cols-[minmax(180px,1fr)_minmax(220px,1fr)_auto]">
+      <div className="grid gap-2 rounded-xl border border-[#3D3330] bg-[#1A1919] p-3 sm:grid-cols-[minmax(180px,1fr)_minmax(220px,1fr)_auto_auto]">
         <label className="flex flex-col gap-1 font-medium text-[#9C8272] text-[10px]">
           Committee
           <select
             className="h-10 rounded-lg border border-[#3D3330] bg-[#232120] px-3 text-[#FFEDD1] text-xs outline-none focus:border-[#B39AFF]"
-            onChange={(event) => setOrganizationId(event.target.value)}
+            onChange={(event) => {
+              setOrganizationId(event.target.value);
+              setDepartment("all");
+            }}
             value={organizationId}
           >
             <option value="all">All committees</option>
@@ -788,15 +974,18 @@ export function PaymentReconciliation({
           </select>
         </label>
         <label className="flex flex-col gap-1 font-medium text-[#9C8272] text-[10px]">
-          Component type
+          Department
           <select
             className="h-10 rounded-lg border border-[#3D3330] bg-[#232120] px-3 text-[#FFEDD1] text-xs outline-none focus:border-[#B39AFF]"
-            onChange={(event) => setComponentType(event.target.value)}
-            value={componentType}
+            onChange={(event) => setDepartment(event.target.value)}
+            value={department}
           >
-            <option value="all">Orders & reimbursements</option>
-            <option value="order">Accepted orders</option>
-            <option value="reimbursement">Reimbursements</option>
+            <option value="all">All departments</option>
+            {departmentOptions.map((option) => (
+              <option key={option} value={option}>
+                {option}
+              </option>
+            ))}
           </select>
         </label>
         <label className="flex h-10 cursor-pointer items-center justify-center self-end rounded-lg border border-[#B39AFF]/40 bg-[#B39AFF]/10 px-4 font-semibold text-[#CBBEFF] text-xs transition-colors hover:bg-[#B39AFF]/20">
@@ -818,6 +1007,16 @@ export function PaymentReconciliation({
             type="file"
           />
         </label>
+        <button
+          className="h-10 self-end rounded-lg border border-[#10b981]/40 bg-[#10b981]/10 px-4 font-semibold text-[#10b981] text-xs transition-colors hover:bg-[#10b981]/20 disabled:cursor-not-allowed disabled:opacity-50"
+          disabled={exporting || saving || transactions.length === 0}
+          onClick={() => {
+            exportBalance();
+          }}
+          type="button"
+        >
+          {exporting ? "Generating…" : "Export balance"}
+        </button>
       </div>
 
       {loadError && (
@@ -942,6 +1141,38 @@ export function PaymentReconciliation({
               </div>
             </div>
           </div>
+          <section className="grid grid-cols-2 gap-3">
+            <div aria-hidden="true" />
+            <div className="rounded-xl border border-[#3D3330] bg-[#1A1919] p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h3 className="font-semibold text-[#FFEDD1] text-xs">
+                  Available accepted items
+                </h3>
+                <span className="text-[#7A6555] text-[10px]">
+                  {availableComponents.length}
+                </span>
+              </div>
+              <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                {availableComponents.length ? (
+                  availableComponents.map((component) => (
+                    <CandidateCard
+                      component={component}
+                      key={component.id}
+                      onDragStart={(event) => {
+                        event.dataTransfer.setData("text/plain", component.id);
+                        event.dataTransfer.effectAllowed = "move";
+                      }}
+                      onOpen={() => setDetailsComponent(component)}
+                    />
+                  ))
+                ) : (
+                  <p className="rounded-lg border border-[#3D3330] bg-[#232120] px-3 py-4 text-center text-[#7A6555] text-xs">
+                    No unlinked accepted items match these filters.
+                  </p>
+                )}
+              </div>
+            </div>
+          </section>
           {activePayment && (
             <section className="grid grid-cols-2 gap-3">
               <div aria-hidden="true" />
@@ -988,20 +1219,13 @@ export function PaymentReconciliation({
               </div>
             </section>
           )}
-          <div className="space-y-3">
-            {visibleTransactions.map((payment) => {
-              const linkedComponents = (matches[payment.id] ?? [])
-                .map((id) => componentById.get(id))
-                .filter(
-                  (component): component is ReconciliationComponent =>
-                    component !== undefined &&
-                    componentMatchesFilters(component)
-                );
-              return (
-                <div className="grid h-36 grid-cols-2 gap-3" key={payment.id}>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="max-h-[60vh] space-y-3 overflow-y-auto pr-1">
+              {visibleTransactions.map((payment) => (
+                <div className="h-36" key={payment.id}>
                   <PaymentCard
                     active={selectedPaymentId === payment.id}
-                    linkedCount={linkedComponents.length}
+                    linkedCount={(matches[payment.id] ?? []).length}
                     onDrop={linkComponent}
                     onSelect={() => {
                       if (selectedComponentId) {
@@ -1012,7 +1236,23 @@ export function PaymentReconciliation({
                     }}
                     payment={payment}
                   />
-                  <div className="flex min-h-0 flex-col gap-1 rounded-xl border border-[#6F52C9]/50 border-dashed bg-[#241E31]/40 p-1">
+                </div>
+              ))}
+            </div>
+            <div className="max-h-[60vh] space-y-3 overflow-y-auto pr-1">
+              {visibleTransactions.map((payment) => {
+                const linkedComponents = (matches[payment.id] ?? [])
+                  .map((id) => componentById.get(id))
+                  .filter(
+                    (component): component is ReconciliationComponent =>
+                      component !== undefined &&
+                      componentMatchesFilters(component)
+                  );
+                return (
+                  <div
+                    className="flex h-36 min-h-0 flex-col gap-1 rounded-xl border border-[#6F52C9]/50 border-dashed bg-[#241E31]/40 p-1"
+                    key={payment.id}
+                  >
                     {linkedComponents.length ? (
                       linkedComponents.map((component) => (
                         <LinkedComponentCard
@@ -1036,9 +1276,9 @@ export function PaymentReconciliation({
                       </div>
                     )}
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
           {visibleTransactions.length < filteredTransactions.length && (
             <button
@@ -1051,76 +1291,7 @@ export function PaymentReconciliation({
               remaining)
             </button>
           )}
-
-          <section className="mt-3 space-y-3 border-[#3D3330] border-t pt-4">
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="font-semibold text-[#FFEDD1] text-xs">
-                Available accepted items
-              </h3>
-              <span className="text-[#7A6555] text-[10px]">
-                {availableComponents.length} items
-              </span>
-            </div>
-            {availableComponents.length ? (
-              <div className="grid gap-2 xl:grid-cols-2">
-                {availableComponents.map((component) => (
-                  <CandidateCard
-                    component={component}
-                    key={component.id}
-                    onDragStart={(event) => {
-                      event.dataTransfer.setData("text/plain", component.id);
-                      event.dataTransfer.effectAllowed = "move";
-                    }}
-                    onOpen={() => setDetailsComponent(component)}
-                  />
-                ))}
-              </div>
-            ) : (
-              <p className="rounded-lg border border-[#3D3330] bg-[#1A1919] px-3 py-4 text-center text-[#7A6555] text-xs">
-                No unlinked accepted items match these filters.
-              </p>
-            )}
-          </section>
         </>
-      )}
-      {replacementFile && (
-        <div
-          aria-labelledby="replace-payment-title"
-          aria-modal="true"
-          className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4"
-          role="dialog"
-        >
-          <div className="w-full max-w-md rounded-xl border border-[#3D3330] bg-[#232120] p-5 shadow-2xl">
-            <h3
-              className="font-semibold text-[#FFEDD1] text-sm"
-              id="replace-payment-title"
-            >
-              Replace payment statement?
-            </h3>
-            <p className="mt-2 text-[#9C8272] text-xs">
-              Uploading {replacementFile.name} will replace the current payment
-              statement and remove its links.
-            </p>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                className="rounded-lg border border-[#3D3330] px-3 py-2 text-[#C4A882] text-xs hover:bg-white/5"
-                onClick={() => setReplacementFile(null)}
-                type="button"
-              >
-                Cancel
-              </button>
-              <button
-                className="rounded-lg bg-[#B39AFF]/15 px-3 py-2 font-semibold text-[#CBBEFF] text-xs hover:bg-[#B39AFF]/25"
-                onClick={() => {
-                  handleUpload(replacementFile, true);
-                }}
-                type="button"
-              >
-                Replace and upload
-              </button>
-            </div>
-          </div>
-        </div>
       )}
       {detailsComponent && (
         <ComponentDetailsPopup

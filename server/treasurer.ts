@@ -11,6 +11,8 @@ import {
 } from "@/db/schema";
 import { listGoogleDriveTree } from "@/lib/google-drive";
 
+const DRIVE_UNSAFE_NAME_REGEX = /[\\/:*?"<>|]/g;
+
 function findReimbursementImageUrl(
   tree: Awaited<ReturnType<typeof listGoogleDriveTree>> | undefined,
   reimbursementName: string
@@ -30,10 +32,107 @@ function findReimbursementImageUrl(
   if (!orderFolder || orderFolder.kind !== "folder") {
     return undefined;
   }
-  const file = orderFolder.children?.find((node) => node.kind === "file");
+  const file = orderFolder.children?.find(
+    (node) => node.kind === "file" && node.mimeType?.startsWith("image/")
+  );
   return file?.kind === "file"
     ? (file.thumbnailLink ?? file.webViewLink)
     : undefined;
+}
+
+function findReimbursementImageLink(
+  tree: Awaited<ReturnType<typeof listGoogleDriveTree>> | undefined,
+  reimbursementName: string
+) {
+  if (!tree?.success) {
+    return undefined;
+  }
+  const reimbursementsFolder = tree.files.find(
+    (node) => node.kind === "folder" && node.name === "Reimbursements"
+  );
+  const orderFolder =
+    reimbursementsFolder?.kind === "folder"
+      ? reimbursementsFolder.children?.find(
+          (node) => node.kind === "folder" && node.name === reimbursementName
+        )
+      : undefined;
+  if (!orderFolder || orderFolder.kind !== "folder") {
+    return undefined;
+  }
+  const image = orderFolder.children?.find(
+    (node) => node.kind === "file" && node.mimeType?.startsWith("image/")
+  );
+  return image?.kind === "file" ? image.webViewLink : undefined;
+}
+
+function findReimbursementAttachments(
+  tree: Awaited<ReturnType<typeof listGoogleDriveTree>> | undefined,
+  reimbursementName: string
+) {
+  if (!tree?.success) {
+    return [];
+  }
+  const reimbursementsFolder = tree.files.find(
+    (node) => node.kind === "folder" && node.name === "Reimbursements"
+  );
+  const orderFolder =
+    reimbursementsFolder?.kind === "folder"
+      ? reimbursementsFolder.children?.find(
+          (node) => node.kind === "folder" && node.name === reimbursementName
+        )
+      : undefined;
+  if (!orderFolder || orderFolder.kind !== "folder") {
+    return [];
+  }
+  return (orderFolder.children ?? [])
+    .filter((node) => node.kind === "file" && node.webViewLink)
+    .map((node) => ({
+      label: node.name,
+      url: node.webViewLink as string,
+    }));
+}
+
+function findOrderAttachments(
+  tree: Awaited<ReturnType<typeof listGoogleDriveTree>> | undefined,
+  orderName: string,
+  orderedDate: Date,
+  itemLink: string
+) {
+  if (!tree?.success) {
+    return [];
+  }
+  const invoiceRoot = tree.files.find(
+    (node) => node.kind === "folder" && node.name === "Invoices"
+  );
+  const orderFolderName = `${safeDriveName(orderName)} ${orderedDate
+    .toISOString()
+    .slice(0, 10)}`;
+  const orderFolder =
+    invoiceRoot?.kind === "folder"
+      ? invoiceRoot.children?.find(
+          (node) => node.kind === "folder" && node.name === orderFolderName
+        )
+      : undefined;
+  const itemFolder =
+    orderFolder?.kind === "folder"
+      ? orderFolder.children?.find(
+          (node) =>
+            node.kind === "folder" && node.name === safeDriveName(itemLink)
+        )
+      : undefined;
+  if (!itemFolder || itemFolder.kind !== "folder") {
+    return [];
+  }
+  return (itemFolder.children ?? [])
+    .filter((node) => node.kind === "file" && node.webViewLink)
+    .map((node) => ({
+      label: node.name,
+      url: node.webViewLink as string,
+    }));
+}
+
+function safeDriveName(value: string) {
+  return value.trim().replace(DRIVE_UNSAFE_NAME_REGEX, "-");
 }
 
 export async function getTreasurerDashboardData(
@@ -135,6 +234,24 @@ export async function getTreasurerDashboardData(
 
   const uniqueRows = Array.from(
     new Map(rows.map((row) => [row.order.id, row])).values()
+  );
+  await Promise.all(
+    [...new Set(uniqueRows.map(({ order }) => order.organizationId))].map(
+      async (organizationId) => {
+        if (reimbursementTrees.has(organizationId)) {
+          return;
+        }
+        const organizationRow = await db.query.organization.findFirst({
+          where: eq(organization.id, organizationId),
+        });
+        if (organizationRow?.driveFolderId) {
+          reimbursementTrees.set(
+            organizationId,
+            await listGoogleDriveTree(organizationRow.driveFolderId)
+          );
+        }
+      }
+    )
   );
   const groupedRows = Array.from(
     uniqueRows
@@ -239,6 +356,12 @@ export async function getTreasurerDashboardData(
           photoNeeded: item.photoNeeded,
           photoUploaded: item.photoUploaded,
           invoiceAdded: item.invoiceAdded,
+          attachmentLinks: findOrderAttachments(
+            reimbursementTrees.get(item.organizationId),
+            item.orderName,
+            item.orderedDate,
+            item.link
+          ),
         })),
       };
     }),
@@ -274,6 +397,14 @@ export async function getTreasurerDashboardData(
         paymentComment: row.paymentComment,
         submittedAt: row.createdAt.toISOString(),
         imageUrl: findReimbursementImageUrl(
+          reimbursementTrees.get(row.organizationId),
+          row.orderName || row.name
+        ),
+        imageFullUrl: findReimbursementImageLink(
+          reimbursementTrees.get(row.organizationId),
+          row.orderName || row.name
+        ),
+        attachmentLinks: findReimbursementAttachments(
           reimbursementTrees.get(row.organizationId),
           row.orderName || row.name
         ),

@@ -604,6 +604,27 @@ export const treasurerPaymentReconciliation = pgTable(
   }
 );
 
+export const treasurerPaymentTransaction = pgTable(
+  "treasurer_payment_transaction",
+  {
+    id: text("id").primaryKey(),
+    transaction: jsonb("transaction")
+      .$type<{
+        id: string;
+        date: string;
+        amount: number;
+        counterparty: string;
+        counterpartyIban: string;
+        description: string;
+        reference: string;
+      }>()
+      .notNull(),
+    createdAt: timestamp("created_at")
+      .$defaultFn(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  }
+);
+
 export const agendaEvent = pgTable("agenda_event", {
   id: text("id").primaryKey(),
   organizationId: text("organization_id")
@@ -881,6 +902,8 @@ export const schema = {
   dashboardRoadmapItem,
   dashboardFile,
   dashboardNotification,
+  treasurerPaymentReconciliation,
+  treasurerPaymentTransaction,
   studentProfile,
   team,
   organizationRelations,

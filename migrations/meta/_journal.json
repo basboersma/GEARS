@@ -260,6 +260,13 @@
       "when": 1796936784982,
       "tag": "0036_kind_warbird",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796940000000,
+      "tag": "0037_treasurer_payment_transactions",
+      "breakpoints": true
     }
   ]
 }

@@ -9,6 +9,7 @@ export interface TeamOrganization {
   name: string;
   budget: number;
   boardLock: BoardLockRequirements;
+  departments?: string[];
 }
 
 function formatBudget(value: number) {

@@ -170,6 +170,7 @@ export interface OrderLineItem {
   photoNeeded?: boolean;
   photoUploaded?: boolean;
   invoiceAdded?: boolean;
+  attachmentLinks?: { label: string; url: string }[];
 }
 export interface Order {
   id: string;

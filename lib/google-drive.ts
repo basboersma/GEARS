@@ -1,4 +1,6 @@
 import { Readable } from "node:stream";
+import type { PaymentTransaction } from "@/lib/treasurer-payments";
+import { parsePaymentCsv, serializeCsv } from "@/lib/treasurer-payments";
 
 const rootDriveFolderId =
   process.env.GOOGLE_DRIVE_FOLDER_ID || "1zjSIzFlh8dEHVdGDZoRKWkC7vROWPG1A";
@@ -61,6 +63,7 @@ async function getDriveClients() {
       "https://www.googleapis.com/auth/drive",
       "https://www.googleapis.com/auth/docs",
       "https://www.googleapis.com/auth/calendar",
+      "https://www.googleapis.com/auth/spreadsheets",
     ],
     subject: impersonatedUserEmail,
   });
@@ -68,6 +71,7 @@ async function getDriveClients() {
   return {
     drive: google.drive({ version: "v3", auth }),
     docs: google.docs({ version: "v1", auth }),
+    sheets: google.sheets({ version: "v4", auth }),
   } as const;
 }
 
@@ -141,6 +145,7 @@ export interface GoogleDriveTreeNode {
   modifiedTime?: string;
   webViewLink?: string;
   thumbnailLink?: string;
+  webContentLink?: string;
   children?: GoogleDriveTreeNode[];
 }
 
@@ -159,7 +164,7 @@ export async function listGoogleDriveTree(folderId: string) {
     const response = await clients.drive.files.list({
       q: `'${parentId}' in parents and trashed = false`,
       fields:
-        "files(id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink)",
+        "files(id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink,webContentLink)",
       orderBy: "folder,name",
       pageSize: 1000,
       supportsAllDrives: true,
@@ -189,6 +194,7 @@ export async function listGoogleDriveTree(folderId: string) {
             modifiedTime: file.modifiedTime ?? undefined,
             webViewLink: file.webViewLink ?? undefined,
             thumbnailLink: file.thumbnailLink ?? undefined,
+            webContentLink: file.webContentLink ?? undefined,
           };
         }
       )
@@ -255,6 +261,638 @@ export async function uploadGoogleDriveFile({
     return {
       success: false as const,
       error: `Google Drive upload failed: ${message}`,
+    };
+  }
+}
+
+const PAYMENT_TRANSACTIONS_FOLDER_ID = "1tlI_5Riq4oUQ-lvTU0UMQBYPb1iAf5a9";
+const BALANCES_FOLDER_ID = "1qIWABC32wvwT5J4oskHTINq37pAPUCc7";
+const PAYMENT_MASTER_FILENAME = "Master File For Transactions";
+const CSV_MIME_TYPE = "text/csv";
+const UTF8_BOM_REGEX = /^\uFEFF/;
+const XLSX_MIME_TYPE =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+function normalizedPaymentHeader(value: string) {
+  return value
+    .replace(UTF8_BOM_REGEX, "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+function paymentRowForHeaders(
+  headers: string[],
+  transaction: PaymentTransaction
+) {
+  return headers.map((header) => {
+    switch (normalizedPaymentHeader(header)) {
+      case "import id":
+        return transaction.id;
+      case "datum":
+      case "date":
+      case "rentedatum":
+        return transaction.date;
+      case "bedrag":
+      case "amount":
+        return transaction.amount.toFixed(2).replace(".", ",");
+      case "tegenrekening iban/bban":
+      case "counterparty iban":
+        return transaction.counterpartyIban;
+      case "naam tegenpartij":
+      case "counterparty name":
+        return transaction.counterparty;
+      case "omschrijving-1":
+      case "description-1":
+      case "omschrijving":
+      case "description":
+        return transaction.description;
+      case "betalingskenmerk":
+      case "transactiereferentie":
+      case "volgnr":
+      case "reference":
+        return transaction.reference;
+      default:
+        return "";
+    }
+  });
+}
+
+const DEFAULT_PAYMENT_HEADERS = [
+  "Import ID",
+  "Datum",
+  "Bedrag",
+  "Tegenrekening IBAN/BBAN",
+  "Naam tegenpartij",
+  "Omschrijving",
+  "Betalingskenmerk",
+];
+const GOOGLE_SHEET_MIME_TYPE = "application/vnd.google-apps.spreadsheet";
+const ESCAPE_SHEET_NAME_REGEX = /'/g;
+
+type GoogleDriveClients = Exclude<
+  Awaited<ReturnType<typeof getDriveClients>>,
+  { error: string }
+>;
+
+interface PaymentMasterData {
+  id?: string;
+  mimeType?: string;
+  sheetTitle?: string;
+  headerChanged: boolean;
+  headers: string[];
+  rows: string[][];
+  transactions: PaymentTransaction[];
+}
+
+async function loadPaymentMaster(
+  clients: GoogleDriveClients
+): Promise<PaymentMasterData> {
+  const masterList = await clients.drive.files.list({
+    q: `'${PAYMENT_TRANSACTIONS_FOLDER_ID}' in parents and name = '${PAYMENT_MASTER_FILENAME}' and trashed = false`,
+    fields: "files(id,name,mimeType)",
+    pageSize: 10,
+    supportsAllDrives: true,
+    includeItemsFromAllDrives: true,
+  });
+  const masterFile = masterList.data.files?.find((entry) => entry.id);
+  const mimeType = masterFile?.mimeType ?? undefined;
+  if (
+    mimeType &&
+    ![CSV_MIME_TYPE, "text/plain", GOOGLE_SHEET_MIME_TYPE].includes(mimeType)
+  ) {
+    throw new Error(
+      "Master File For Transactions must be a CSV or Google Sheet to append payment rows."
+    );
+  }
+
+  let headers = DEFAULT_PAYMENT_HEADERS;
+  let rows: string[][] = [];
+  let transactions: PaymentTransaction[] = [];
+  let sheetTitle: string | undefined;
+  if (mimeType === GOOGLE_SHEET_MIME_TYPE && masterFile?.id) {
+    const sheet = await clients.sheets.spreadsheets.get({
+      spreadsheetId: masterFile.id,
+      fields: "sheets(properties(title,sheetId))",
+    });
+    sheetTitle = sheet.data.sheets?.[0]?.properties?.title ?? undefined;
+    if (!sheetTitle) {
+      throw new Error("The master spreadsheet does not contain a worksheet.");
+    }
+    const values = await clients.sheets.spreadsheets.values.get({
+      spreadsheetId: masterFile.id,
+      range: `'${sheetTitle.replace(ESCAPE_SHEET_NAME_REGEX, "''")}'!A:ZZ`,
+    });
+    const valuesRows = (values.data.values ?? []).map((row) =>
+      row.map((value) => String(value ?? ""))
+    );
+    if (valuesRows.length) {
+      headers = valuesRows[0];
+      rows = valuesRows.slice(1);
+      transactions = (await parsePaymentCsv(serializeCsv([headers, ...rows])))
+        .transactions;
+    }
+  } else if (masterFile?.id) {
+    const downloaded = await clients.drive.files.get(
+      { fileId: masterFile.id, alt: "media", supportsAllDrives: true },
+      { responseType: "arraybuffer" }
+    );
+    const masterCsv = Buffer.from(downloaded.data as ArrayBuffer).toString(
+      "utf8"
+    );
+    if (masterCsv) {
+      const parsedMaster = await parsePaymentCsv(masterCsv);
+      headers = parsedMaster.headers;
+      rows = parsedMaster.records.slice(1);
+      transactions = parsedMaster.transactions;
+    }
+  }
+
+  const headerChanged = !headers.some(
+    (header) => normalizedPaymentHeader(header) === "import id"
+  );
+  if (headerChanged) {
+    headers = [...headers, "Import ID"];
+    rows = rows.map((row, index) => [...row, transactions[index]?.id ?? ""]);
+  }
+  return {
+    id: masterFile?.id ?? undefined,
+    mimeType,
+    sheetTitle,
+    headerChanged,
+    headers,
+    rows,
+    transactions,
+  };
+}
+
+async function savePaymentMaster(
+  clients: GoogleDriveClients,
+  master: PaymentMasterData,
+  updatedRows: string[][],
+  appendedRows: string[][]
+) {
+  if (master.mimeType === GOOGLE_SHEET_MIME_TYPE && master.id) {
+    const sheetTitle = master.sheetTitle ?? "Sheet1";
+    const escapedTitle = sheetTitle.replace(ESCAPE_SHEET_NAME_REGEX, "''");
+    if (master.headerChanged || !master.rows.length) {
+      await clients.sheets.spreadsheets.values.update({
+        spreadsheetId: master.id,
+        range: `'${escapedTitle}'!A1`,
+        valueInputOption: "RAW",
+        requestBody: {
+          values: master.headerChanged
+            ? [master.headers, ...master.rows]
+            : [master.headers],
+        },
+      });
+    }
+    if (appendedRows.length) {
+      await clients.sheets.spreadsheets.values.append({
+        spreadsheetId: master.id,
+        range: `'${escapedTitle}'!A:ZZ`,
+        valueInputOption: "RAW",
+        insertDataOption: "INSERT_ROWS",
+        requestBody: { values: appendedRows },
+      });
+    }
+    return;
+  }
+
+  const csv = serializeCsv([master.headers, ...updatedRows]);
+  if (master.id) {
+    await clients.drive.files.update({
+      fileId: master.id,
+      media: { mimeType: CSV_MIME_TYPE, body: Readable.from([csv]) },
+      supportsAllDrives: true,
+    });
+    return;
+  }
+  await clients.drive.files.create({
+    requestBody: {
+      name: PAYMENT_MASTER_FILENAME,
+      parents: [PAYMENT_TRANSACTIONS_FOLDER_ID],
+      mimeType: CSV_MIME_TYPE,
+    },
+    media: { mimeType: CSV_MIME_TYPE, body: Readable.from([csv]) },
+    fields: "id",
+    supportsAllDrives: true,
+  });
+}
+
+export async function importPaymentCsvToDrive({
+  file,
+  transactions,
+}: {
+  file: File;
+  transactions: PaymentTransaction[];
+}) {
+  const clients = await getDriveClients();
+  if ("error" in clients) {
+    return { success: false as const, error: clients.error };
+  }
+
+  try {
+    const master = await loadPaymentMaster(clients);
+    const addedFilesFolderId = await findOrCreateFolder({
+      name: "Added Files",
+      parentFolderId: PAYMENT_TRANSACTIONS_FOLDER_ID,
+      drive: clients.drive,
+    });
+    const uploadedFile = await clients.drive.files.create({
+      requestBody: {
+        name: file.name,
+        parents: [addedFilesFolderId],
+      },
+      media: {
+        mimeType: file.type || CSV_MIME_TYPE,
+        body: Readable.from(Buffer.from(await file.arrayBuffer())),
+      },
+      fields: "id,name,webViewLink",
+      supportsAllDrives: true,
+    });
+
+    const existingIds = new Set(master.transactions.map(({ id }) => id));
+    const newTransactions = transactions.filter((transaction) => {
+      if (existingIds.has(transaction.id)) {
+        return false;
+      }
+      existingIds.add(transaction.id);
+      return true;
+    });
+    const appendedRows = newTransactions.map((transaction) =>
+      paymentRowForHeaders(master.headers, transaction)
+    );
+    await savePaymentMaster(
+      clients,
+      master,
+      [...master.rows, ...appendedRows],
+      appendedRows
+    );
+    return {
+      success: true as const,
+      newTransactionIds: newTransactions.map(({ id }) => id),
+      masterAddedCount: newTransactions.length,
+      uploadedFileUrl: uploadedFile.data.webViewLink ?? undefined,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown error";
+    console.error("Failed to import treasurer payment CSV", error);
+    return {
+      success: false as const,
+      error: `Payment CSV import failed: ${message}`,
+    };
+  }
+}
+
+export interface BalanceExportDepartment {
+  name: string;
+  rows: {
+    date: string;
+    counterparty: string;
+    amount: number;
+    department?: string;
+    description: string;
+    reference: string;
+    items: { title: string; department: string; amount: number }[];
+    attachmentLinks: { label: string; url: string }[];
+  }[];
+}
+
+export interface BalanceExportCommittee {
+  name: string;
+  departments: BalanceExportDepartment[];
+}
+
+function sheetName(value: string, suffix = "") {
+  const safe = value.replace(/[\\/?*[\]:]/g, " ").trim() || "Balance";
+  return `${safe.slice(0, 31 - suffix.length)}${suffix}`;
+}
+
+function spreadsheetCell(value: string) {
+  return value.replace(/"/g, '""');
+}
+
+export async function exportTreasurerBalanceToDrive({
+  title,
+  committees,
+}: {
+  title: string;
+  committees: BalanceExportCommittee[];
+}) {
+  const clients = await getDriveClients();
+  if ("error" in clients) {
+    return { success: false as const, error: clients.error };
+  }
+
+  let spreadsheetId: string | undefined;
+  try {
+    const pages = committees.flatMap((committee, committeeIndex) => {
+      const committeeSuffix =
+        committees.length > 1 ? ` ${committeeIndex + 1}` : "";
+      const summaryName = sheetName(committee.name, committeeSuffix);
+      return [
+        { name: summaryName, committee, department: null },
+        ...committee.departments.map((department, departmentIndex) => ({
+          name: sheetName(
+            department.name,
+            ` ${committeeIndex + 1}-${departmentIndex + 1}`
+          ),
+          committee,
+          department,
+        })),
+      ];
+    });
+    if (pages.length === 0) {
+      throw new Error("No committee data is available for this balance.");
+    }
+    const created = await clients.sheets.spreadsheets.create({
+      requestBody: {
+        properties: { title },
+        sheets: pages.map((page, index) => ({
+          properties: { sheetId: 1000 + index, title: page.name },
+        })),
+      },
+    });
+    spreadsheetId = created.data.spreadsheetId ?? undefined;
+    if (!spreadsheetId) {
+      throw new Error("Google Sheets did not return a new spreadsheet ID.");
+    }
+
+    const valueUpdates = pages.map((page) => {
+      const sourceRows = page.department
+        ? page.department.rows
+        : page.committee.departments.flatMap((department) =>
+            department.rows.map((row) => ({
+              ...row,
+              department: department.name,
+            }))
+          );
+      const attachmentColumnCount = Math.max(
+        0,
+        ...sourceRows.map((row) => row.attachmentLinks.length)
+      );
+      const rows: (string | number)[][] = [
+        [
+          "Date",
+          "Counterparty",
+          "Department",
+          "Transaction",
+          "Income",
+          "Outflow",
+          "Description",
+          "Reference",
+          "Coupled items",
+          ...Array.from(
+            { length: attachmentColumnCount },
+            (_, index) => `Attachment ${index + 1}`
+          ),
+        ],
+        ...sourceRows.map((row) => [
+          row.date,
+          row.counterparty,
+          page.department?.name ?? row.department ?? "Unassigned",
+          row.amount,
+          Math.max(row.amount, 0),
+          Math.max(-row.amount, 0),
+          row.description,
+          row.reference,
+          row.items.map((item) => item.title).join(", "),
+          ...row.attachmentLinks.map(
+            ({ label, url }) =>
+              `=HYPERLINK("${spreadsheetCell(url)}","${spreadsheetCell(label)}")`
+          ),
+        ]),
+      ];
+      const departmentNames = page.department
+        ? [page.department.name]
+        : Array.from(
+            new Set(sourceRows.map((row) => row.department ?? "Unassigned"))
+          );
+      const dailyTotals = new Map<string, Map<string, number>>();
+      for (const row of sourceRows) {
+        const departmentName = row.department ?? "Unassigned";
+        const total = dailyTotals.get(row.date) ?? new Map<string, number>();
+        total.set(
+          departmentName,
+          (total.get(departmentName) ?? 0) + row.amount
+        );
+        dailyTotals.set(row.date, total);
+      }
+      const flowRows = [
+        ["Date", ...departmentNames],
+        ...Array.from(dailyTotals.entries())
+          .sort(([left], [right]) => left.localeCompare(right))
+          .map(([date, total]) => [
+            date,
+            ...departmentNames.map((name) => total.get(name) ?? 0),
+          ]),
+      ];
+      const pieRows = [
+        ["Flow", "Value"],
+        [
+          "Income",
+          sourceRows.reduce((sum, row) => sum + Math.max(row.amount, 0), 0),
+        ],
+        [
+          "Outflow",
+          sourceRows.reduce((sum, row) => sum + Math.max(-row.amount, 0), 0),
+        ],
+      ];
+      return {
+        range: `'${page.name.replace(/'/g, "''")}'!A1`,
+        values: [
+          ...rows,
+          [],
+          ["Balance over time"],
+          ...flowRows,
+          [],
+          ["Income / outflow", ""],
+          ...pieRows,
+        ],
+        sheetId: 1000 + pages.indexOf(page),
+        flowColumnCount: departmentNames.length,
+        flowStartRow: rows.length + 2,
+        flowEndRow: rows.length + flowRows.length + 2,
+        pieStartRow: rows.length + flowRows.length + 4,
+        pieEndRow: rows.length + flowRows.length + pieRows.length + 4,
+      };
+    });
+    await clients.sheets.spreadsheets.values.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        valueInputOption: "USER_ENTERED",
+        data: valueUpdates.map(({ range, values }) => ({ range, values })),
+      },
+    });
+
+    const chartRequests = valueUpdates.flatMap((page) => [
+      {
+        addChart: {
+          chart: {
+            spec: {
+              title: "Income and outflow over time",
+              basicChart: {
+                chartType: "LINE",
+                legendPosition: "BOTTOM_LEGEND",
+                headerCount: 1,
+                domains: [
+                  {
+                    domain: {
+                      sourceRange: {
+                        sources: [
+                          {
+                            sheetId: page.sheetId,
+                            startRowIndex: page.flowStartRow - 1,
+                            endRowIndex: page.flowEndRow,
+                            startColumnIndex: 0,
+                            endColumnIndex: 1,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                ],
+                series: Array.from(
+                  { length: page.flowColumnCount },
+                  (_, index) => index + 1
+                ).map((column) => ({
+                  series: {
+                    sourceRange: {
+                      sources: [
+                        {
+                          sheetId: page.sheetId,
+                          startRowIndex: page.flowStartRow - 1,
+                          endRowIndex: page.flowEndRow,
+                          startColumnIndex: column,
+                          endColumnIndex: column + 1,
+                        },
+                      ],
+                    },
+                  },
+                  targetAxis: "LEFT_AXIS",
+                })),
+              },
+            },
+            position: {
+              overlayPosition: {
+                anchorCell: {
+                  sheetId: page.sheetId,
+                  rowIndex: 0,
+                  columnIndex: 11,
+                },
+                widthPixels: 640,
+                heightPixels: 360,
+              },
+            },
+          },
+        },
+      },
+      {
+        addChart: {
+          chart: {
+            spec: {
+              title: "Income and outflow",
+              pieChart: {
+                legendPosition: "RIGHT_LEGEND",
+                threeDimensional: false,
+                domain: {
+                  sourceRange: {
+                    sources: [
+                      {
+                        sheetId: page.sheetId,
+                        startRowIndex: page.pieStartRow - 1,
+                        endRowIndex: page.pieEndRow,
+                        startColumnIndex: 0,
+                        endColumnIndex: 1,
+                      },
+                    ],
+                  },
+                },
+                series: {
+                  sourceRange: {
+                    sources: [
+                      {
+                        sheetId: page.sheetId,
+                        startRowIndex: page.pieStartRow - 1,
+                        endRowIndex: page.pieEndRow,
+                        startColumnIndex: 1,
+                        endColumnIndex: 2,
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+            position: {
+              overlayPosition: {
+                anchorCell: {
+                  sheetId: page.sheetId,
+                  rowIndex: 20,
+                  columnIndex: 11,
+                },
+                widthPixels: 480,
+                heightPixels: 320,
+              },
+            },
+          },
+        },
+      },
+    ]);
+    await clients.sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: { requests: chartRequests },
+    });
+
+    const exported = await clients.drive.files.export(
+      { fileId: spreadsheetId, mimeType: XLSX_MIME_TYPE },
+      { responseType: "arraybuffer" }
+    );
+    const uploaded = await clients.drive.files.create({
+      requestBody: {
+        name: `${title}.xlsx`,
+        mimeType: XLSX_MIME_TYPE,
+        parents: [BALANCES_FOLDER_ID],
+      },
+      media: {
+        mimeType: XLSX_MIME_TYPE,
+        body: Readable.from(Buffer.from(exported.data as ArrayBuffer)),
+      },
+      fields: "id,name,webViewLink",
+      supportsAllDrives: true,
+    });
+    await clients.drive.files.delete({
+      fileId: spreadsheetId,
+      supportsAllDrives: true,
+    });
+    return {
+      success: true as const,
+      file: {
+        id: uploaded.data.id,
+        name: uploaded.data.name,
+        url: uploaded.data.webViewLink,
+      },
+    };
+  } catch (error) {
+    if (spreadsheetId) {
+      await clients.drive.files
+        .delete({
+          fileId: spreadsheetId,
+          supportsAllDrives: true,
+        })
+        .catch((cleanupError: unknown) => {
+          console.error(
+            "Failed to remove temporary balance spreadsheet",
+            cleanupError
+          );
+        });
+    }
+    const message = error instanceof Error ? error.message : "Unknown error";
+    console.error("Failed to export treasurer balance", error);
+    return {
+      success: false as const,
+      error: `Balance export failed: ${message}`,
     };
   }
 }
