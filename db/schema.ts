@@ -538,6 +538,7 @@ export const orderRequest = pgTable("order_request", {
   reimbursementStatus: reimbursementStatus("reimbursement_status")
     .default("not_requested")
     .notNull(),
+  groupedId: text("grouped_id"),
   createdAt: timestamp("created_at")
     .$defaultFn(() => /* @__PURE__ */ new Date())
     .notNull(),

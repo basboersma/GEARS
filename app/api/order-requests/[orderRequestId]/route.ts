@@ -23,7 +23,7 @@ const patchSchema = z.object({
   link: z.string().trim().url().optional(),
   pricePerPiece: z.coerce.number().positive().optional(),
   amount: z.coerce.number().int().positive().optional(),
-  additionalCosts: z.coerce.number().nonnegative().optional(),
+  additionalCosts: z.coerce.number().finite().optional(),
   recurring: z.boolean().optional(),
   comments: z.string().max(200).optional(),
 });
@@ -103,6 +103,9 @@ export async function PATCH(
   const isPhotoRequestOnly =
     parsed.data.photoNeeded !== undefined &&
     Object.keys(parsed.data).length === 1;
+  const isAdditionalCostsOnly =
+    parsed.data.additionalCosts !== undefined &&
+    Object.keys(parsed.data).length === 1;
   const isDecisionOnly =
     (parsed.data.status === "accepted" || parsed.data.status === "declined") &&
     Object.keys(parsed.data).every(
@@ -115,7 +118,7 @@ export async function PATCH(
         eq(member.organizationId, item.organizationId)
       ),
     }),
-    isPhotoRequestOnly || isDecisionOnly
+    isPhotoRequestOnly || isDecisionOnly || isAdditionalCostsOnly
       ? db.query.member.findFirst({
           where: and(eq(member.userId, user.id), eq(member.role, "board")),
           columns: { id: true },
@@ -170,6 +173,8 @@ export async function PATCH(
       parsed.data.reimbursementStatus !== undefined);
   const globalBoardCanRequestPhoto =
     isPhotoRequestOnly && Boolean(globalBoardMembership);
+  const globalBoardCanUpdateAdditionalCosts =
+    isAdditionalCostsOnly && Boolean(globalBoardMembership);
   const canUpdateAdditionalCosts =
     (isOwnerOrAdmin || isTreasurer) &&
     parsed.data.additionalCosts !== undefined;
@@ -185,6 +190,7 @@ export async function PATCH(
       adminCanProcess ||
       treasurerCanProcess ||
       globalBoardCanRequestPhoto ||
+      globalBoardCanUpdateAdditionalCosts ||
       canUpdateState ||
       canUpdateAdditionalCosts ||
       canUpdateRecurring

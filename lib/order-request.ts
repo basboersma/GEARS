@@ -17,7 +17,6 @@ export function isOrderFinalized({
   return (
     hasBeenAccepted &&
     Number.isFinite(additionalCosts) &&
-    additionalCosts >= 0 &&
     invoiceAdded &&
     (!photoNeeded || photoUploaded)
   );

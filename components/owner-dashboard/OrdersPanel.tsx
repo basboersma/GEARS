@@ -896,6 +896,8 @@ function MetaFields({
 // ── Order Form ─────────────────────────────────────────────────────────────────
 const FORM_GRID =
   "grid grid-cols-[1.75rem_minmax(9rem,1.25fr)_minmax(9rem,1.25fr)_4.5rem_3.5rem_6.5rem_5.5rem_minmax(7rem,1fr)] gap-1.5";
+const INCOMING_FORM_GRID =
+  "grid grid-cols-[1.75rem_1.25rem_minmax(9rem,1.25fr)_minmax(9rem,1.25fr)_4.5rem_3.5rem_6.5rem_5.5rem_minmax(7rem,1fr)_4rem] gap-1.5";
 
 function OrderForm({
   onTotalChange,
@@ -908,8 +910,14 @@ function OrderForm({
   currentUserName,
   onSubmit,
   onDeny,
-  onOrdered,
   treasurerIncoming,
+  incomingPhotoItemIds,
+  updatingPhotoItemIds,
+  onIncomingPhotoNeeded,
+  onIncomingPhotoRequestsChange,
+  selectedItemIds,
+  onItemSelectionChange,
+  onOpenSelection,
   onSaveDraft,
 }: {
   onTotalChange: (n: number) => void;
@@ -927,8 +935,14 @@ function OrderForm({
     recurring: boolean;
   }) => void | Promise<void>;
   onDeny?: () => void | Promise<void>;
-  onOrdered?: () => void | Promise<void>;
   treasurerIncoming?: boolean;
+  incomingPhotoItemIds?: Set<string>;
+  updatingPhotoItemIds?: Set<string>;
+  onIncomingPhotoNeeded?: (item: OrderItem, needed: boolean) => void;
+  onIncomingPhotoRequestsChange?: (items: OrderItem[], needed: boolean) => void;
+  selectedItemIds?: Set<string>;
+  onItemSelectionChange?: (itemId: string, selected: boolean) => void;
+  onOpenSelection?: () => void;
   onSaveDraft?: (d: Draft) => void | Promise<void>;
 }) {
   const { departments } = useDashboardData();
@@ -980,6 +994,21 @@ function OrderForm({
   const submittingRef = useRef(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const photoSelectAllRef = useRef<HTMLInputElement>(null);
+  const incomingItems = initialData?.items ?? [];
+  const requestedPhotoCount = incomingItems.filter((item) =>
+    incomingPhotoItemIds?.has(item.id)
+  ).length;
+  const allPhotosRequested =
+    incomingItems.length > 0 && requestedPhotoCount === incomingItems.length;
+  const somePhotosRequested =
+    requestedPhotoCount > 0 && requestedPhotoCount < incomingItems.length;
+
+  useEffect(() => {
+    if (photoSelectAllRef.current) {
+      photoSelectAllRef.current.indeterminate = somePhotosRequested;
+    }
+  }, [somePhotosRequested]);
 
   function updateRow(i: number, patch: Partial<FormRow>) {
     const next = rows.map((row, idx) =>
@@ -1064,31 +1093,11 @@ function OrderForm({
     }
   }
 
-  async function handleIncomingDecision(decision: "accept" | "deny") {
-    if (submittingRef.current) {
-      return;
-    }
-    submittingRef.current = true;
-    setIsSubmitting(true);
-    setSubmitError(null);
-    try {
-      if (decision === "accept") {
-        await onOrdered?.();
-      } else {
-        await onDeny?.();
-      }
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Could not update this order";
-      setSubmitError(message);
-      toast.error(message);
-    } finally {
-      submittingRef.current = false;
-      setIsSubmitting(false);
-    }
-  }
-
-  const total = rowsTotal(rows);
+  const total =
+    rowsTotal(rows) +
+    (treasurerIncoming
+      ? incomingItems.reduce((sum, item) => sum + item.additionalCosts, 0)
+      : 0);
 
   return (
     <div className="pb-6">
@@ -1156,13 +1165,31 @@ function OrderForm({
             )}
           </div>
         </div>
+        {treasurerIncoming && incomingItems.length > 0 && (
+          <label className="flex shrink-0 items-center gap-1.5 text-[9px] text-[#9C8272]">
+            <input
+              ref={photoSelectAllRef}
+              checked={allPhotosRequested}
+              disabled={updatingPhotoItemIds?.size !== 0}
+              onChange={(event) =>
+                onIncomingPhotoRequestsChange?.(
+                  incomingItems,
+                  event.target.checked
+                )
+              }
+              type="checkbox"
+            />
+            Request Photo
+          </label>
+        )}
       </div>
 
       {/* Sticky column header */}
       <div
-        className={`${FORM_GRID} sticky top-0 z-10 bg-[#232120] border-b border-[#3D3330] pb-1.5 pt-1 mb-0.5 font-mono text-[8px] text-[#7A6555] uppercase tracking-widest`}
+        className={`${treasurerIncoming ? INCOMING_FORM_GRID : FORM_GRID} sticky top-0 z-10 bg-[#232120] border-b border-[#3D3330] pb-1.5 pt-1 mb-0.5 font-mono text-[8px] text-[#7A6555] uppercase tracking-widest`}
       >
         <span>#</span>
+        {treasurerIncoming && <span className="sr-only">Select item</span>}
         <span>Description</span>
         <span>Link / URL</span>
         <span>Price / pc</span>
@@ -1170,6 +1197,7 @@ function OrderForm({
         <span>Type</span>
         <span>Urgency</span>
         <span>Comments</span>
+        {treasurerIncoming && <span>Photo</span>}
       </div>
 
       <div className="divide-y divide-[#3D3330]/40 mb-3">
@@ -1178,10 +1206,23 @@ function OrderForm({
             key={row.id}
             className={i % 5 === 4 ? "border-b border-[#3D3330]/60" : ""}
           >
-            <div className={`${FORM_GRID} items-center py-1`}>
+            <div
+              className={`${treasurerIncoming ? INCOMING_FORM_GRID : FORM_GRID} items-center py-1`}
+            >
               <span className="font-mono text-[#7A6555] text-[9px]">
                 {String(i + 1).padStart(2, "0")}
               </span>
+              {treasurerIncoming && (
+                <input
+                  aria-label={`Select ${row.description || `item ${i + 1}`} for grouped ordering`}
+                  checked={selectedItemIds?.has(row.id) ?? false}
+                  className="mx-auto h-3.5 w-3.5 accent-[#FFD142]"
+                  onChange={(event) =>
+                    onItemSelectionChange?.(row.id, event.target.checked)
+                  }
+                  type="checkbox"
+                />
+              )}
               <input
                 className={fieldCls}
                 placeholder="Item description"
@@ -1247,6 +1288,23 @@ function OrderForm({
                 value={row.comments}
                 onChange={(e) => updateRow(i, { comments: e.target.value })}
               />
+              {treasurerIncoming && (
+                <input
+                  aria-label={`Request photo for ${row.description || `item ${i + 1}`}`}
+                  checked={incomingPhotoItemIds?.has(row.id) ?? false}
+                  className="mx-auto h-3.5 w-3.5 accent-[#FFD142]"
+                  disabled={updatingPhotoItemIds?.has(row.id) ?? false}
+                  onChange={(event) => {
+                    const item = incomingItems.find(
+                      (incomingItem) => incomingItem.id === row.id
+                    );
+                    if (item) {
+                      onIncomingPhotoNeeded?.(item, event.target.checked);
+                    }
+                  }}
+                  type="checkbox"
+                />
+              )}
             </div>
             {isRecurring && rowHasContent(row) && (
               <div className="flex items-center gap-2 pb-1.5 pl-[calc(1.75rem+0.375rem)]">
@@ -1289,7 +1347,9 @@ function OrderForm({
       </div>
 
       {/* Sticky footer */}
-      <div className="sticky bottom-0 bg-[#232120] border-t border-[#3D3330] pt-3 pb-1 flex items-center justify-between gap-4">
+      <div
+        className={`sticky bottom-0 bg-[#232120] border-t border-[#3D3330] pt-3 pb-1 flex items-center gap-4 ${treasurerIncoming ? "flex-row-reverse justify-end" : "justify-between"}`}
+      >
         {submitError && (
           <p
             className="absolute bottom-12 left-0 text-[#F0684D] text-[11px]"
@@ -1348,47 +1408,50 @@ function OrderForm({
               {draftSaved ? "✓ Saved" : "Save draft"}
             </button>
           )}
-          <button
-            disabled={isSubmitting}
-            onClick={() =>
-              treasurerIncoming
-                ? void handleIncomingDecision("accept")
-                : void handleSubmit()
-            }
-            className={`px-5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-              isRecurring
-                ? "border-[#8b5cf6]/40 bg-[#8b5cf6]/10 text-[#8b5cf6] hover:border-[#8b5cf6]/70 hover:bg-[#8b5cf6]/15"
-                : "border-[#FFD142]/40 bg-[#FFD142]/10 text-[#FFD142] hover:border-[#FFD142]/70 hover:bg-[#FFD142]/15"
-            }`}
-          >
-            {isSubmitting
-              ? "Submitting…"
-              : treasurerIncoming
-                ? "Accept order"
+          {treasurerIncoming ? (
+            <button
+              disabled={!selectedItemIds?.size}
+              onClick={onOpenSelection}
+              className="px-5 py-1.5 rounded-lg border border-[#FFD142]/40 bg-[#FFD142]/10 text-[11px] font-semibold text-[#FFD142] transition-colors hover:border-[#FFD142]/70 hover:bg-[#FFD142]/15 disabled:cursor-not-allowed disabled:opacity-50"
+              type="button"
+            >
+              Open selection
+            </button>
+          ) : (
+            <button
+              disabled={isSubmitting}
+              onClick={() => void handleSubmit()}
+              className={`px-5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                isRecurring
+                  ? "border-[#8b5cf6]/40 bg-[#8b5cf6]/10 text-[#8b5cf6] hover:border-[#8b5cf6]/70 hover:bg-[#8b5cf6]/15"
+                  : "border-[#FFD142]/40 bg-[#FFD142]/10 text-[#FFD142] hover:border-[#FFD142]/70 hover:bg-[#FFD142]/15"
+              }`}
+            >
+              {isSubmitting
+                ? "Submitting…"
                 : isIncoming
                   ? "Approve order"
                   : isRecurring
                     ? "Submit recurring"
                     : "Submit order"}
-          </button>
-          {isIncoming && (
+            </button>
+          )}
+          {isIncoming && !treasurerIncoming && (
             <button
               disabled={isSubmitting}
               onClick={() =>
-                treasurerIncoming
-                  ? void handleIncomingDecision("deny")
-                  : void Promise.resolve(onDeny?.()).catch((error) => {
-                      const message =
-                        error instanceof Error
-                          ? error.message
-                          : "Could not deny this order";
-                      setSubmitError(message);
-                      toast.error(message);
-                    })
+                void Promise.resolve(onDeny?.()).catch((error) => {
+                  const message =
+                    error instanceof Error
+                      ? error.message
+                      : "Could not deny this order";
+                  setSubmitError(message);
+                  toast.error(message);
+                })
               }
               className="px-5 py-1.5 rounded-lg border border-[#F0684D]/40 bg-[#F0684D]/10 text-[11px] font-semibold text-[#F0684D] hover:border-[#F0684D]/70 hover:bg-[#F0684D]/15 transition-colors"
             >
-              {treasurerIncoming ? "Deny order" : "Deny Order"}
+              Deny Order
             </button>
           )}
         </div>
@@ -1407,6 +1470,7 @@ function IncomingPanel({
   onDeny,
   onPhotoNeeded,
   onPhotoRequestsUpdated,
+  onReviewSelection,
   isTreasurer,
 }: {
   orders: OrderRecord[];
@@ -1417,6 +1481,11 @@ function IncomingPanel({
   onDeny: (order: OrderRecord) => Promise<void>;
   onPhotoNeeded: (item: OrderItem, needed: boolean) => Promise<void>;
   onPhotoRequestsUpdated: () => void;
+  onReviewSelection: (
+    items: OrderItem[],
+    totalCosts: number,
+    decision: "accepted" | "declined"
+  ) => Promise<void>;
   isTreasurer: boolean;
 }) {
   const [expandedId, setExpandedId] = useState<string | null>(
@@ -1436,21 +1505,19 @@ function IncomingPanel({
   const [updatingPhotoItemIds, setUpdatingPhotoItemIds] = useState<Set<string>>(
     new Set()
   );
+  const [selectedItemIds, setSelectedItemIds] = useState<Set<string>>(
+    new Set()
+  );
+  const [selectionOpen, setSelectionOpen] = useState(false);
+  const [totalCosts, setTotalCosts] = useState("");
+  const [reviewingSelection, setReviewingSelection] = useState(false);
   const allItems = orders.flatMap((order) => order.items);
-  const requestedItemCount = allItems.filter((item) =>
-    requestedPhotoItemIds.has(item.id)
-  ).length;
-  const allPhotosRequested =
-    allItems.length > 0 && requestedItemCount === allItems.length;
-  const somePhotosRequested =
-    requestedItemCount > 0 && requestedItemCount < allItems.length;
-  const selectAllPhotosRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (selectAllPhotosRef.current) {
-      selectAllPhotosRef.current.indeterminate = somePhotosRequested;
-    }
-  }, [somePhotosRequested]);
+  const selectedItems = allItems.filter((item) => selectedItemIds.has(item.id));
+  const selectedSubtotal = selectedItems.reduce(
+    (sum, item) => sum + item.pricePerPiece * item.quantity,
+    0
+  );
+  const parsedTotalCosts = Number(totalCosts);
 
   useEffect(() => {
     setRequestedPhotoItemIds(
@@ -1461,6 +1528,18 @@ function IncomingPanel({
           .map((item) => item.id)
       )
     );
+  }, [orders]);
+
+  useEffect(() => {
+    const itemIds = new Set(
+      orders.flatMap((order) => order.items.map((item) => item.id))
+    );
+    setSelectedItemIds((current) => {
+      const next = new Set(
+        [...current].filter((itemId) => itemIds.has(itemId))
+      );
+      return next.size === current.size ? current : next;
+    });
   }, [orders]);
 
   async function updatePhotoRequests(items: OrderItem[], needed: boolean) {
@@ -1518,6 +1597,49 @@ function IncomingPanel({
     }
   }
 
+  function openSelection() {
+    if (selectedItems.length === 0) {
+      return;
+    }
+
+    for (const item of selectedItems) {
+      if (!URL.canParse(item.link)) {
+        continue;
+      }
+      const url = new URL(item.link);
+      if (url.protocol === "http:" || url.protocol === "https:") {
+        window.open(url.toString(), "_blank", "noopener,noreferrer");
+      }
+    }
+
+    setTotalCosts(selectedSubtotal.toFixed(2));
+    setSelectionOpen(true);
+  }
+
+  async function reviewSelection(decision: "accepted" | "declined") {
+    if (
+      selectedItems.length === 0 ||
+      !Number.isFinite(parsedTotalCosts) ||
+      parsedTotalCosts < 0 ||
+      reviewingSelection
+    ) {
+      return;
+    }
+
+    setReviewingSelection(true);
+    try {
+      await onReviewSelection(selectedItems, parsedTotalCosts, decision);
+      setSelectedItemIds(new Set());
+      setSelectionOpen(false);
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not review selection"
+      );
+    } finally {
+      setReviewingSelection(false);
+    }
+  }
+
   if (!orders.length)
     return (
       <div className="flex flex-col items-center justify-center py-20 text-[#4A3F38] gap-2">
@@ -1528,20 +1650,6 @@ function IncomingPanel({
 
   return (
     <div className="space-y-2 pb-4">
-      {isTreasurer && (
-        <label className="flex items-center gap-2 rounded-lg border border-[#3D3330] bg-[#1A1919] px-3 py-2 text-[10px] text-[#C9B9A8]">
-          <input
-            ref={selectAllPhotosRef}
-            checked={allPhotosRequested}
-            disabled={allItems.length === 0 || updatingPhotoItemIds.size > 0}
-            onChange={(event) =>
-              void updatePhotoRequests(allItems, event.target.checked)
-            }
-            type="checkbox"
-          />
-          Request photo for all {allItems.length} items
-        </label>
-      )}
       {orders.map((order) => {
         const isOpen = expandedId === order.id;
         const total = calcTotal(order.items);
@@ -1601,29 +1709,6 @@ function IncomingPanel({
               </button>
             </div>
 
-            {isTreasurer && order.items.length > 0 && (
-              <div className="space-y-1 border-t border-[#3D3330] px-3 py-2">
-                {order.items.map((item, index) => (
-                  <label
-                    className="flex items-center gap-2 text-[10px] text-[#9C8272]"
-                    key={item.id}
-                  >
-                    <input
-                      checked={requestedPhotoItemIds.has(item.id)}
-                      disabled={updatingPhotoItemIds.has(item.id)}
-                      onChange={(event) =>
-                        void updatePhotoRequests([item], event.target.checked)
-                      }
-                      type="checkbox"
-                    />
-                    <span className="min-w-0 flex-1 truncate">
-                      Request photo — Item {index + 1}: {item.description}
-                    </span>
-                  </label>
-                ))}
-              </div>
-            )}
-
             {/* Expanded form */}
             {isOpen && (
               <div className="border-t border-[#3D3330] px-4 pt-2 overflow-auto max-h-[60vh]">
@@ -1635,8 +1720,25 @@ function IncomingPanel({
                   incomingSubmitter={order.submittedBy}
                   currentUserName={currentUserName}
                   treasurerIncoming={isTreasurer}
+                  selectedItemIds={selectedItemIds}
+                  onItemSelectionChange={(itemId, selected) =>
+                    setSelectedItemIds((current) => {
+                      const next = new Set(current);
+                      if (selected) next.add(itemId);
+                      else next.delete(itemId);
+                      return next;
+                    })
+                  }
+                  onOpenSelection={openSelection}
+                  incomingPhotoItemIds={requestedPhotoItemIds}
+                  updatingPhotoItemIds={updatingPhotoItemIds}
+                  onIncomingPhotoNeeded={(item, needed) =>
+                    void updatePhotoRequests([item], needed)
+                  }
+                  onIncomingPhotoRequestsChange={(items, needed) =>
+                    void updatePhotoRequests(items, needed)
+                  }
                   onSubmit={() => onApprove(order)}
-                  onOrdered={() => onApprove(order)}
                   onDeny={() => onDeny(order)}
                 />
               </div>
@@ -1644,6 +1746,96 @@ function IncomingPanel({
           </div>
         );
       })}
+      {selectionOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !reviewingSelection) {
+              setSelectionOpen(false);
+            }
+          }}
+        >
+          <section
+            aria-labelledby="grouped-order-review-title"
+            aria-modal="true"
+            className="w-full max-w-md rounded-xl border border-[#4A3F38] bg-[#232120] p-4 shadow-2xl"
+            role="dialog"
+          >
+            <h2
+              className="text-sm font-semibold text-[#FFEDD1]"
+              id="grouped-order-review-title"
+            >
+              Review grouped order
+            </h2>
+            <p className="mt-1 text-[10px] text-[#9C8272]">
+              {selectedItems.length} selected item
+              {selectedItems.length === 1 ? "" : "s"} · Subtotal{" "}
+              <span className="font-mono text-[#C4A882]">
+                {fmt(selectedSubtotal)}
+              </span>
+            </p>
+            <label className="mt-4 flex flex-col gap-1">
+              <span className="font-mono text-[9px] uppercase tracking-widest text-[#7A6555]">
+                Total costs
+              </span>
+              <input
+                autoFocus
+                className={fieldCls}
+                min="0"
+                onChange={(event) => setTotalCosts(event.target.value)}
+                step="0.01"
+                type="number"
+                value={totalCosts}
+              />
+            </label>
+            <p className="mt-2 text-[10px] text-[#9C8272]">
+              Additional Costs:{" "}
+              <span className="font-mono text-[#FFD142]">
+                {Number.isFinite(parsedTotalCosts)
+                  ? fmt(parsedTotalCosts - selectedSubtotal)
+                  : "—"}
+              </span>{" "}
+              total, distributed evenly per item.
+            </p>
+            <div className="mt-5 flex justify-end gap-2 border-t border-[#3D3330] pt-3">
+              <button
+                className="rounded-lg border border-[#3D3330] px-4 py-1.5 text-[11px] text-[#9C8272] transition-colors hover:text-[#FFEDD1] disabled:opacity-50"
+                disabled={reviewingSelection}
+                onClick={() => setSelectionOpen(false)}
+                type="button"
+              >
+                Cancel
+              </button>
+              <button
+                className="rounded-lg border border-[#F0684D]/40 bg-[#F0684D]/10 px-4 py-1.5 text-[11px] font-semibold text-[#F0684D] transition-colors hover:bg-[#F0684D]/15 disabled:opacity-50"
+                disabled={
+                  reviewingSelection ||
+                  totalCosts.trim() === "" ||
+                  !Number.isFinite(parsedTotalCosts) ||
+                  parsedTotalCosts < 0
+                }
+                onClick={() => void reviewSelection("declined")}
+                type="button"
+              >
+                Deny Order
+              </button>
+              <button
+                className="rounded-lg border border-[#FFD142]/40 bg-[#FFD142]/10 px-4 py-1.5 text-[11px] font-semibold text-[#FFD142] transition-colors hover:bg-[#FFD142]/15 disabled:opacity-50"
+                disabled={
+                  reviewingSelection ||
+                  totalCosts.trim() === "" ||
+                  !Number.isFinite(parsedTotalCosts) ||
+                  parsedTotalCosts < 0
+                }
+                onClick={() => void reviewSelection("accepted")}
+                type="button"
+              >
+                {reviewingSelection ? "Saving…" : "Accept Order"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
@@ -1653,18 +1845,20 @@ function AdditionalCostsPanel({
   onApply,
 }: {
   orders: OrderRecord[];
-  onApply: (orders: OrderRecord[], total: number) => Promise<void>;
+  onApply: (items: OrderItem[], total: number) => Promise<void>;
 }) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [amount, setAmount] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const selectedOrders = orders.filter((order) => selectedIds.has(order.id));
+  const selectedItems = orders.flatMap((order) =>
+    order.items.filter((item) => selectedIds.has(item.id))
+  );
   const parsedAmount = Number(amount);
 
   async function apply() {
     if (
-      selectedOrders.length === 0 ||
+      selectedItems.length === 0 ||
       !Number.isFinite(parsedAmount) ||
       parsedAmount < 0 ||
       saving
@@ -1673,7 +1867,7 @@ function AdditionalCostsPanel({
     }
     setSaving(true);
     try {
-      await onApply(selectedOrders, parsedAmount);
+      await onApply(selectedItems, parsedAmount);
       setSelectedIds(new Set());
       setAmount("");
     } catch (error) {
@@ -1704,38 +1898,53 @@ function AdditionalCostsPanel({
             Additional costs
           </h2>
           <p className="mt-1 text-[10px] text-[#7A6555]">
-            Select orders, then distribute one total equally across them.
+            Select items, then distribute one total equally across them.
           </p>
         </div>
         <span className="shrink-0 text-[10px] text-[#C4A882]">
-          {selectedOrders.length} selected
+          {selectedItems.length} selected
         </span>
       </div>
       <div className="space-y-1.5">
         {orders.map((order) => (
-          <label
-            className="flex cursor-pointer items-center gap-3 rounded-xl border border-[#3D3330] bg-[#1A1919] px-3 py-2.5 transition-colors hover:border-[#4A3F38]"
+          <section
+            className="overflow-hidden rounded-xl border border-[#3D3330] bg-[#1A1919]"
             key={order.id}
           >
-            <input
-              checked={selectedIds.has(order.id)}
-              className="h-3.5 w-3.5 accent-[#FFD142]"
-              onChange={() => toggleOrder(order.id)}
-              type="checkbox"
-            />
-            <span className="min-w-0 flex-1 truncate text-xs font-medium text-[#FFEDD1]">
-              {order.name}
-            </span>
-            <span className="shrink-0 text-[10px] text-[#9C8272]">
-              {order.organizationName ?? order.department}
-            </span>
-            <span className="shrink-0 font-mono text-[10px] text-[#C4A882]">
-              Current {fmt(order.additionalCosts)}
-            </span>
-            <span className="shrink-0 text-[9px] text-[#7A6555]">
-              {order.status}
-            </span>
-          </label>
+            <div className="flex items-center gap-3 border-b border-[#3D3330] px-3 py-2">
+              <span className="min-w-0 flex-1 truncate text-xs font-medium text-[#FFEDD1]">
+                {order.name}
+              </span>
+              <span className="shrink-0 text-[10px] text-[#9C8272]">
+                {order.organizationName ?? order.department}
+              </span>
+              <span className="shrink-0 text-[9px] text-[#7A6555]">
+                {order.status}
+              </span>
+            </div>
+            {order.items.map((item) => (
+              <label
+                className="flex cursor-pointer items-center gap-3 border-b border-[#3D3330]/60 px-3 py-2 last:border-b-0 hover:bg-white/[0.03]"
+                key={item.id}
+              >
+                <input
+                  checked={selectedIds.has(item.id)}
+                  className="h-3.5 w-3.5 accent-[#FFD142]"
+                  onChange={() => toggleOrder(item.id)}
+                  type="checkbox"
+                />
+                <span className="min-w-0 flex-1 truncate text-[11px] text-[#C9B9A8]">
+                  {item.description}
+                </span>
+                <span className="shrink-0 text-[9px] text-[#7A6555]">
+                  {item.quantity} × {fmt(item.pricePerPiece)}
+                </span>
+                <span className="shrink-0 font-mono text-[10px] text-[#C4A882]">
+                  Current {fmt(item.additionalCosts)}
+                </span>
+              </label>
+            ))}
+          </section>
         ))}
         {orders.length === 0 && (
           <div className="py-16 text-center text-sm text-[#7A6555]">
@@ -1761,7 +1970,7 @@ function AdditionalCostsPanel({
         <button
           className="rounded-lg border border-[#FFD142]/40 bg-[#FFD142]/10 px-4 py-2 text-[11px] font-semibold text-[#FFD142] transition-colors hover:bg-[#FFD142]/15 disabled:cursor-not-allowed disabled:opacity-40"
           disabled={
-            selectedOrders.length === 0 ||
+            selectedItems.length === 0 ||
             amount.trim() === "" ||
             !Number.isFinite(parsedAmount) ||
             parsedAmount < 0 ||
@@ -3893,6 +4102,29 @@ export function OrdersPanel({
     router.refresh();
   }
 
+  async function reviewIncomingSelection(
+    items: OrderItem[],
+    totalCosts: number,
+    decision: "accepted" | "declined"
+  ) {
+    const response = await fetch("/api/order-requests/group", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orderRequestIds: items.map((item) => item.id),
+        totalCosts,
+        decision,
+      }),
+    });
+    if (!response.ok) {
+      const body = (await response.json().catch(() => null)) as {
+        error?: string;
+      } | null;
+      throw new Error(body?.error ?? "Failed to review grouped order");
+    }
+    router.refresh();
+  }
+
   async function updateIncomingPhotoRequest(item: OrderItem, needed: boolean) {
     const response = await fetch(`/api/order-requests/${item.id}`, {
       method: "PATCH",
@@ -3908,27 +4140,23 @@ export function OrdersPanel({
   }
 
   async function applyAdditionalCosts(
-    selectedOrders: OrderRecord[],
+    selectedItems: OrderItem[],
     total: number
   ) {
     const totalCents = Math.round(total * 100);
-    const baseShareCents = Math.floor(totalCents / selectedOrders.length);
-    const remainderCents = totalCents % selectedOrders.length;
+    const baseShareCents = Math.floor(totalCents / selectedItems.length);
+    const remainderCents = totalCents % selectedItems.length;
     const responses = await Promise.all(
-      selectedOrders.flatMap((order, orderIndex) => {
-        const orderShare =
-          baseShareCents + (orderIndex < remainderCents ? 1 : 0);
-        return order.items.map((item, itemIndex) =>
-          fetch(`/api/order-requests/${item.id}`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              additionalCosts:
-                itemIndex === 0 ? (orderShare / 100).toFixed(2) : "0.00",
-            }),
-          })
-        );
-      })
+      selectedItems.map((item, itemIndex) =>
+        fetch(`/api/order-requests/${item.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            additionalCosts:
+              (baseShareCents + (itemIndex < remainderCents ? 1 : 0)) / 100,
+          }),
+        })
+      )
     );
     const failed = responses.find((response) => !response.ok);
     if (failed) {
@@ -4220,6 +4448,7 @@ export function OrdersPanel({
                     updateIncomingPhotoRequest(item, needed)
                   }
                   onPhotoRequestsUpdated={() => router.refresh()}
+                  onReviewSelection={reviewIncomingSelection}
                   isTreasurer={isTreasurer}
                 />
                 {incomingReimbursements.length > 0 && (

@@ -139,11 +139,15 @@ export async function getTreasurerDashboardData(
   const groupedRows = Array.from(
     uniqueRows
       .reduce((groups, row) => {
+        const orderMinute = Math.floor(
+          row.order.orderedDate.getTime() / 60_000
+        );
         const key = [
           row.order.organizationId,
           row.order.userId,
           row.order.orderName,
-          row.order.orderedDate.getTime(),
+          row.order.department,
+          orderMinute,
         ].join("\u0000");
         const group = groups.get(key) ?? [];
         group.push(row);
