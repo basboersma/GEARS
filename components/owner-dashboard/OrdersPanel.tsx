@@ -32,6 +32,7 @@ type Period = "1M" | "6M" | "1Y";
 
 interface Reimbursement {
   id: string;
+  organizationId?: string;
   orderName: string;
   name: string;
   department: string;
@@ -52,6 +53,49 @@ interface Reimbursement {
   isPast: boolean;
   imageUrl?: string;
   ibanNumber?: string;
+}
+
+const REIMBURSEMENT_GROUP_WINDOW_MS = 15 * 60 * 1000;
+
+function groupIncomingReimbursements(
+  reimbursements: Reimbursement[]
+): Reimbursement[][] {
+  const groups: Reimbursement[][] = [];
+  const groupIndexes = new Map<string, number>();
+  const sortedReimbursements = [...reimbursements].sort(
+    (left, right) =>
+      Date.parse(left.submittedAt) - Date.parse(right.submittedAt)
+  );
+
+  for (const reimbursement of sortedReimbursements) {
+    const identity = [
+      reimbursement.organizationId ?? "",
+      reimbursement.submittedBy,
+      reimbursement.orderName || reimbursement.name,
+      reimbursement.department,
+    ].join("\u0000");
+    const timestamp = Date.parse(reimbursement.submittedAt);
+    const previousIndex = groupIndexes.get(identity);
+    const previousGroup =
+      previousIndex === undefined ? undefined : groups[previousIndex];
+    const previousItem = previousGroup?.[previousGroup.length - 1];
+    const previousTimestamp = previousItem
+      ? Date.parse(previousItem.submittedAt)
+      : Number.NaN;
+
+    if (
+      previousGroup &&
+      Number.isFinite(timestamp) &&
+      timestamp - previousTimestamp <= REIMBURSEMENT_GROUP_WINDOW_MS
+    ) {
+      previousGroup.push(reimbursement);
+    } else {
+      groups.push([reimbursement]);
+      groupIndexes.set(identity, groups.length - 1);
+    }
+  }
+
+  return groups;
 }
 
 interface OrderItem {
@@ -1165,10 +1209,26 @@ function OrderForm({
             )}
           </div>
         </div>
-        {treasurerIncoming && incomingItems.length > 0 && (
-          <label className="flex shrink-0 items-center gap-1.5 text-[9px] text-[#9C8272]">
+      </div>
+
+      {/* Sticky column header */}
+      <div
+        className={`${treasurerIncoming ? INCOMING_FORM_GRID : FORM_GRID} sticky top-0 z-10 bg-[#232120] border-b border-[#3D3330] pb-1.5 pt-1 mb-0.5 font-mono text-[8px] text-[#7A6555] uppercase tracking-widest`}
+      >
+        <span>#</span>
+        {treasurerIncoming && <span aria-hidden="true" />}
+        <span>Description</span>
+        <span>Link / URL</span>
+        <span>Price / pc</span>
+        <span>Qty</span>
+        <span>Type</span>
+        <span>Urgency</span>
+        <span>Comments</span>
+        {treasurerIncoming && (
+          <label className="flex items-center justify-center gap-1 whitespace-nowrap">
             <input
               ref={photoSelectAllRef}
+              aria-label="Request photo for all items"
               checked={allPhotosRequested}
               disabled={updatingPhotoItemIds?.size !== 0}
               onChange={(event) =>
@@ -1179,25 +1239,9 @@ function OrderForm({
               }
               type="checkbox"
             />
-            Request Photo
+            Photo
           </label>
         )}
-      </div>
-
-      {/* Sticky column header */}
-      <div
-        className={`${treasurerIncoming ? INCOMING_FORM_GRID : FORM_GRID} sticky top-0 z-10 bg-[#232120] border-b border-[#3D3330] pb-1.5 pt-1 mb-0.5 font-mono text-[8px] text-[#7A6555] uppercase tracking-widest`}
-      >
-        <span>#</span>
-        {treasurerIncoming && <span className="sr-only">Select item</span>}
-        <span>Description</span>
-        <span>Link / URL</span>
-        <span>Price / pc</span>
-        <span>Qty</span>
-        <span>Type</span>
-        <span>Urgency</span>
-        <span>Comments</span>
-        {treasurerIncoming && <span>Photo</span>}
       </div>
 
       <div className="divide-y divide-[#3D3330]/40 mb-3">
@@ -3491,23 +3535,28 @@ function ReimbursementInvoicePopup({
 }
 
 function ReimbursementIncomingRow({
-  reimbursement,
+  reimbursements,
   isTreasurer,
   onAccept,
   onMarkPaid,
   onDeny,
 }: {
-  reimbursement: Reimbursement;
+  reimbursements: Reimbursement[];
   isTreasurer: boolean;
-  onAccept: () => void;
-  onMarkPaid: () => void;
+  onAccept: () => Promise<void>;
+  onMarkPaid: () => Promise<void>;
   onDeny: (comment: string) => Promise<void>;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [denying, setDenying] = useState(false);
   const [denyComment, setDenyComment] = useState("");
   const [submittingDeny, setSubmittingDeny] = useState(false);
-  const total = reimbursement.pricePerPiece * reimbursement.quantity;
+  const firstReimbursement = reimbursements[0];
+  const total = reimbursements.reduce(
+    (sum, reimbursement) =>
+      sum + reimbursement.pricePerPiece * reimbursement.quantity,
+    0
+  );
 
   async function submitDenial(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -3536,9 +3585,9 @@ function ReimbursementIncomingRow({
         onClick={() => setExpanded((current) => !current)}
         type="button"
       >
-        {reimbursement.imageUrl ? (
+        {firstReimbursement.imageUrl ? (
           <img
-            src={reimbursement.imageUrl}
+            src={firstReimbursement.imageUrl}
             alt=""
             className="h-9 w-9 shrink-0 rounded-md border border-[#3D3330] object-cover"
           />
@@ -3546,10 +3595,11 @@ function ReimbursementIncomingRow({
           <span className="h-2 w-2 shrink-0 rounded-full bg-[#10b981]" />
         )}
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-[#FFEDD1]">
-          {reimbursement.orderName || reimbursement.name}
+          {firstReimbursement.orderName || firstReimbursement.name}
         </span>
         <span className="shrink-0 text-[10px] text-[#9C8272]">
-          {reimbursement.submittedBy}
+          {firstReimbursement.submittedBy} · {reimbursements.length} item
+          {reimbursements.length === 1 ? "" : "s"}
         </span>
         <span className="shrink-0 font-mono text-[11px] text-[#C4A882]">
           {fmt(total)}
@@ -3560,10 +3610,10 @@ function ReimbursementIncomingRow({
       </button>
       {expanded && (
         <div className="space-y-3 border-t border-[#3D3330] px-4 py-3">
-          {reimbursement.imageUrl ? (
+          {firstReimbursement.imageUrl ? (
             <img
-              src={reimbursement.imageUrl}
-              alt={`${reimbursement.name} reimbursement`}
+              src={firstReimbursement.imageUrl}
+              alt={`${firstReimbursement.orderName || firstReimbursement.name} reimbursement`}
               className="max-h-72 w-full rounded-lg border border-[#3D3330] object-contain"
             />
           ) : (
@@ -3571,27 +3621,37 @@ function ReimbursementIncomingRow({
               No reimbursement photo found
             </div>
           )}
-          <div className="grid grid-cols-2 gap-2 text-[10px] text-[#9C8272] sm:grid-cols-4">
-            <span>Item: {reimbursement.name}</span>
-            <span>Order: {reimbursement.orderName || reimbursement.name}</span>
-            <span>Department: {reimbursement.department}</span>
-            <span>Quantity: {reimbursement.quantity}</span>
-            <span>Type: {reimbursement.orderType}</span>
-            <span>Urgency: {reimbursement.urgency}</span>
+          <div className="divide-y divide-[#3D3330]/60">
+            {reimbursements.map((reimbursement) => (
+              <div
+                className="grid grid-cols-2 gap-2 py-2 text-[10px] text-[#9C8272] first:pt-0 sm:grid-cols-4"
+                key={reimbursement.id}
+              >
+                <span className="truncate">Item: {reimbursement.name}</span>
+                <span>Quantity: {reimbursement.quantity}</span>
+                <span>Type: {reimbursement.orderType}</span>
+                <span>Urgency: {reimbursement.urgency}</span>
+                <span className="font-mono text-[#C4A882]">
+                  {fmt(reimbursement.pricePerPiece * reimbursement.quantity)}
+                </span>
+                <span className="col-span-2 sm:col-span-3">
+                  {reimbursement.comments}
+                </span>
+              </div>
+            ))}
           </div>
           {isTreasurer && (
             <p className="text-[11px] text-[#C4A882]">
-              IBAN: {reimbursement.ibanNumber || "Not available"}
+              IBAN: {firstReimbursement.ibanNumber || "Not available"}
             </p>
           )}
-          <p className="text-xs text-[#9C8272]">{reimbursement.comments}</p>
-          {reimbursement.paymentComment && (
+          {firstReimbursement.paymentComment && (
             <div className="rounded-lg border border-[#F0684D]/30 bg-[#F0684D]/10 px-3 py-2">
               <p className="font-mono text-[9px] uppercase tracking-widest text-[#F0684D]">
                 Payment not received
               </p>
               <p className="mt-1 text-xs text-[#FFEDD1]">
-                {reimbursement.paymentComment}
+                {firstReimbursement.paymentComment}
               </p>
             </div>
           )}
@@ -3599,7 +3659,15 @@ function ReimbursementIncomingRow({
             {!isTreasurer && (
               <button
                 className="rounded-md bg-[#10b981]/15 px-2 py-1 text-[10px] text-[#10b981]"
-                onClick={onAccept}
+                onClick={() => {
+                  void onAccept().catch((error) => {
+                    toast.error(
+                      error instanceof Error
+                        ? error.message
+                        : "Failed to accept reimbursement"
+                    );
+                  });
+                }}
                 type="button"
               >
                 Accept
@@ -3643,7 +3711,15 @@ function ReimbursementIncomingRow({
                   <>
                     <button
                       className="rounded-md bg-[#10b981]/15 px-2 py-1 text-[10px] text-[#10b981]"
-                      onClick={onMarkPaid}
+                      onClick={() => {
+                        void onMarkPaid().catch((error) => {
+                          toast.error(
+                            error instanceof Error
+                              ? error.message
+                              : "Failed to mark reimbursement paid"
+                          );
+                        });
+                      }}
                       type="button"
                     >
                       Mark paid
@@ -3659,6 +3735,14 @@ function ReimbursementIncomingRow({
                 )}
               </>
             )}
+          </div>
+          <div className="flex justify-end border-t border-[#3D3330] pt-3">
+            <p className="text-[11px] text-[#9C8272]">
+              Total:{" "}
+              <span className="font-mono font-semibold text-[#C4A882]">
+                {fmt(total)}
+              </span>
+            </p>
           </div>
         </div>
       )}
@@ -3798,6 +3882,9 @@ export function OrdersPanel({
     (reimbursement) =>
       (isTreasurer && reimbursement.status === "accepted") ||
       (!isTreasurer && reimbursement.status === "pending")
+  );
+  const incomingReimbursementGroups = groupIncomingReimbursements(
+    incomingReimbursements
   );
 
   async function submitReimbursement(reimbursement: Reimbursement, file: File) {
@@ -4456,35 +4543,36 @@ export function OrdersPanel({
                     <p className="font-mono text-[9px] uppercase tracking-widest text-[#7A6555]">
                       Reimbursements
                     </p>
-                    {incomingReimbursements.map((reimbursement) => (
+                    {incomingReimbursementGroups.map((reimbursements) => (
                       <ReimbursementIncomingRow
-                        key={reimbursement.id}
-                        reimbursement={reimbursement}
+                        key={reimbursements[0].id}
+                        reimbursements={reimbursements}
                         isTreasurer={isTreasurer}
-                        onAccept={() =>
-                          updateReimbursement(reimbursement, "accepted").catch(
-                            () => undefined
-                          )
-                        }
-                        onMarkPaid={() =>
-                          updateReimbursement(
-                            reimbursement,
-                            "successful"
-                          ).catch((error) => {
-                            toast.error(
-                              error instanceof Error
-                                ? error.message
-                                : "Failed to mark reimbursement paid"
-                            );
-                          })
-                        }
-                        onDeny={(comment) =>
-                          updateReimbursement(
-                            reimbursement,
-                            "declined",
-                            comment
-                          )
-                        }
+                        onAccept={async () => {
+                          await Promise.all(
+                            reimbursements.map((reimbursement) =>
+                              updateReimbursement(reimbursement, "accepted")
+                            )
+                          );
+                        }}
+                        onMarkPaid={async () => {
+                          await Promise.all(
+                            reimbursements.map((reimbursement) =>
+                              updateReimbursement(reimbursement, "successful")
+                            )
+                          );
+                        }}
+                        onDeny={async (comment) => {
+                          await Promise.all(
+                            reimbursements.map((reimbursement) =>
+                              updateReimbursement(
+                                reimbursement,
+                                "declined",
+                                comment
+                              )
+                            )
+                          );
+                        }}
                       />
                     ))}
                   </div>

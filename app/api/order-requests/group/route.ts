@@ -84,14 +84,33 @@ export async function POST(request: Request) {
         eq(member.userId, session.user.id)
       )
     );
-  const treasurerOrganizations = new Set(
-    memberships
-      .filter((membership) => membership.role === "treasurer")
-      .map((membership) => membership.organizationId)
+  const isGlobalBoardMember = Boolean(
+    await db.query.member.findFirst({
+      where: and(eq(member.userId, session.user.id), eq(member.role, "board")),
+      columns: { id: true },
+    })
   );
-  if (organizationIds.some((id) => !treasurerOrganizations.has(id))) {
+  const membershipsByOrganization = new Map(
+    memberships.map((membership) => [
+      membership.organizationId,
+      membership.role,
+    ])
+  );
+  const canReviewEveryItem = items.every((item) => {
+    const role = membershipsByOrganization.get(item.organizationId);
+    const decisionAllowedStatus =
+      item.status === "owner_review" || item.status === "pending";
+
+    return (
+      (role === "owner" && item.status === "owner_review") ||
+      role === "admin" ||
+      (role === "treasurer" && decisionAllowedStatus) ||
+      (isGlobalBoardMember && decisionAllowedStatus)
+    );
+  });
+  if (!canReviewEveryItem) {
     return NextResponse.json(
-      { error: "You must be a treasurer in every selected organization" },
+      { error: "You are not authorized to review every selected order item" },
       { status: 403 }
     );
   }
