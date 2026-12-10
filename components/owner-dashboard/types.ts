@@ -155,6 +155,7 @@ export interface RoadmapItem {
 
 export interface OrderLineItem {
   id?: string;
+  groupedId?: string | null;
   name: string;
   description?: string;
   qty: number;
@@ -261,4 +262,20 @@ export interface ReimbursementRequest {
   imageUrl?: string;
   ibanNumber?: string;
   inventoryAdded?: boolean;
+}
+
+export interface TreasurerPaymentTransaction {
+  id: string;
+  date: string;
+  amount: number;
+  counterparty: string;
+  counterpartyIban: string;
+  description: string;
+  reference: string;
+}
+
+export interface TreasurerPaymentState {
+  filename: string;
+  transactions: TreasurerPaymentTransaction[];
+  matches: Record<string, string[]>;
 }

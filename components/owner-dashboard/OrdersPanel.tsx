@@ -7,6 +7,10 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { BitJsonQrCode } from "./BitJsonQrCode";
 import { useDashboardData } from "./dashboard-data-context";
+import {
+  PaymentReconciliation,
+  type ReconciliationComponent,
+} from "./payment-reconciliation";
 import { type TeamOrganization, TeamsPanel } from "./teams-panel";
 import type { BudgetData, Order } from "./types";
 
@@ -16,6 +20,7 @@ type Tab =
   | "overview"
   | "incoming"
   | "past"
+  | "reconcile"
   | "additional-costs"
   | "teams"
   | "reimburse";
@@ -100,6 +105,7 @@ function groupIncomingReimbursements(
 
 interface OrderItem {
   id: string;
+  groupedId?: string | null;
   link: string;
   description: string;
   pricePerPiece: number;
@@ -328,6 +334,7 @@ const toOrderRecord = (order: Order): OrderRecord => ({
   recurEndDate: order.recurringEndAt ?? undefined,
   items: order.items.map((item, index) => ({
     id: item.id ?? `${order.id}-${index}`,
+    groupedId: item.groupedId,
     link: item.link ?? "",
     description: item.description ?? item.name,
     pricePerPiece: item.price,
@@ -3886,6 +3893,91 @@ export function OrdersPanel({
   const incomingReimbursementGroups = groupIncomingReimbursements(
     incomingReimbursements
   );
+  const reconciliationComponents = (() => {
+    const components = new Map<string, ReconciliationComponent>();
+    for (const order of orderRecords) {
+      if (
+        order.workflowStatus !== "accepted" ||
+        order.accepted !== "accepted" ||
+        order.canceled
+      ) {
+        continue;
+      }
+      for (const item of order.items) {
+        const id = item.groupedId
+          ? `group:${item.groupedId}`
+          : `order:${item.id}`;
+        const existing = components.get(id);
+        const attachmentLabels = [
+          item.requiresPhoto
+            ? item.photoUploaded
+              ? "Photo added"
+              : "Photo required"
+            : "",
+          item.requiresInvoice
+            ? item.invoiceUploaded
+              ? "Invoice added"
+              : "Invoice required"
+            : "",
+        ].filter(Boolean);
+        if (existing) {
+          existing.amount +=
+            item.pricePerPiece * item.quantity + item.additionalCosts;
+          existing.itemCount = (existing.itemCount ?? 1) + 1;
+          existing.attachments = Array.from(
+            new Set([...existing.attachments, ...attachmentLabels])
+          );
+          existing.subtitle = `${existing.itemCount} order items`;
+        } else {
+          components.set(id, {
+            id,
+            kind: "order",
+            organizationId: order.organizationId,
+            organizationName: order.organizationName ?? "Organization",
+            title: order.name,
+            subtitle: item.description,
+            amount: item.pricePerPiece * item.quantity + item.additionalCosts,
+            date: order.submittedAt,
+            submittedBy: order.submittedBy,
+            attachments: attachmentLabels,
+            itemCount: item.groupedId ? 1 : undefined,
+          });
+        }
+      }
+    }
+    for (const reimbursement of reimbursements) {
+      if (
+        reimbursement.status !== "accepted" &&
+        reimbursement.status !== "successful"
+      ) {
+        continue;
+      }
+      components.set(`reimbursement:${reimbursement.id}`, {
+        id: `reimbursement:${reimbursement.id}`,
+        kind: "reimbursement",
+        organizationId: reimbursement.organizationId,
+        organizationName:
+          orderRecords.find(
+            (order) => order.organizationId === reimbursement.organizationId
+          )?.organizationName ?? "Organization",
+        title: reimbursement.orderName || reimbursement.name,
+        subtitle: `${reimbursement.name} · ${reimbursement.submittedBy}`,
+        amount: reimbursement.pricePerPiece * reimbursement.quantity,
+        date: reimbursement.submittedAt,
+        submittedBy: reimbursement.submittedBy,
+        imageUrl: reimbursement.imageUrl,
+        link: reimbursement.link,
+        attachments: [
+          reimbursement.imageUrl
+            ? "Receipt/photo added"
+            : "Receipt/photo missing",
+        ],
+      });
+    }
+    return Array.from(components.values()).sort(
+      (left, right) => Date.parse(right.date) - Date.parse(left.date)
+    );
+  })();
 
   async function submitReimbursement(reimbursement: Reimbursement, file: File) {
     const form = new FormData();
@@ -4307,6 +4399,9 @@ export function OrdersPanel({
           ...(!isTreasurer ? [{ id: "submit" as const, label: "Submit" }] : []),
           { id: "overview", label: "Overview" },
           { id: "incoming", label: "Incoming" },
+          ...(isTreasurer
+            ? [{ id: "reconcile" as const, label: "Payments" }]
+            : []),
           { id: "past", label: "Past Orders" },
           ...(isTreasurer
             ? [{ id: "additional-costs" as const, label: "Additional costs" }]
@@ -4598,6 +4693,9 @@ export function OrdersPanel({
                 )}
                 onApply={applyAdditionalCosts}
               />
+            )}
+            {tab === "reconcile" && isTreasurer && (
+              <PaymentReconciliation components={reconciliationComponents} />
             )}
             {tab === "teams" && isTreasurer && (
               <TeamsPanel organizations={teamOrganizations} />

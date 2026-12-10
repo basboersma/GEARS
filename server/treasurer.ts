@@ -225,6 +225,7 @@ export async function getTreasurerDashboardData(
         recurringEndAt: order.recurringEndAt?.toISOString() ?? null,
         items: group.map(({ order: item }) => ({
           id: item.id,
+          groupedId: item.groupedId,
           name: item.description,
           description: item.description,
           qty: item.amount,

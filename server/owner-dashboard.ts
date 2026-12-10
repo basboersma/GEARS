@@ -614,6 +614,7 @@ export async function getOwnerDashboardData(
       items: [
         {
           id: row.id,
+          groupedId: row.groupedId,
           name: row.description,
           description: row.description,
           qty: row.amount,

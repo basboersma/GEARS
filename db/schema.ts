@@ -2,6 +2,7 @@ import { relations, sql } from "drizzle-orm";
 import {
   boolean,
   integer,
+  jsonb,
   numeric,
   pgEnum,
   pgTable,
@@ -575,6 +576,33 @@ export const reimbursementRequest = pgTable("reimbursement_request", {
     .$defaultFn(() => /* @__PURE__ */ new Date())
     .notNull(),
 });
+
+export const treasurerPaymentReconciliation = pgTable(
+  "treasurer_payment_reconciliation",
+  {
+    userId: text("user_id")
+      .primaryKey()
+      .references(() => user.id, { onDelete: "cascade" }),
+    filename: text("filename").notNull(),
+    transactions: jsonb("transactions")
+      .$type<
+        {
+          id: string;
+          date: string;
+          amount: number;
+          counterparty: string;
+          counterpartyIban: string;
+          description: string;
+          reference: string;
+        }[]
+      >()
+      .notNull(),
+    matches: jsonb("matches").$type<Record<string, string[]>>().notNull(),
+    updatedAt: timestamp("updated_at")
+      .$defaultFn(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  }
+);
 
 export const agendaEvent = pgTable("agenda_event", {
   id: text("id").primaryKey(),
