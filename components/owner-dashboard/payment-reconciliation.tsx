@@ -1142,7 +1142,6 @@ export function PaymentReconciliation({
             </div>
           </div>
           <section className="grid grid-cols-2 gap-3">
-            <div aria-hidden="true" />
             <div className="rounded-xl border border-[#3D3330] bg-[#1A1919] p-3">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <h3 className="font-semibold text-[#FFEDD1] text-xs">
@@ -1152,7 +1151,7 @@ export function PaymentReconciliation({
                   {availableComponents.length}
                 </span>
               </div>
-              <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+              <div className="max-h-48 space-y-2 overflow-y-auto pr-1">
                 {availableComponents.length ? (
                   availableComponents.map((component) => (
                     <CandidateCard
@@ -1172,6 +1171,7 @@ export function PaymentReconciliation({
                 )}
               </div>
             </div>
+            <div aria-hidden="true" />
           </section>
           {activePayment && (
             <section className="grid grid-cols-2 gap-3">
@@ -1219,10 +1219,17 @@ export function PaymentReconciliation({
               </div>
             </section>
           )}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="max-h-[60vh] space-y-3 overflow-y-auto pr-1">
-              {visibleTransactions.map((payment) => (
-                <div className="h-36" key={payment.id}>
+          <div className="max-h-[60vh] space-y-3 overflow-y-auto pr-1">
+            {visibleTransactions.map((payment) => {
+              const linkedComponents = (matches[payment.id] ?? [])
+                .map((id) => componentById.get(id))
+                .filter(
+                  (component): component is ReconciliationComponent =>
+                    component !== undefined &&
+                    componentMatchesFilters(component)
+                );
+              return (
+                <div className="grid h-36 grid-cols-2 gap-3" key={payment.id}>
                   <PaymentCard
                     active={selectedPaymentId === payment.id}
                     linkedCount={(matches[payment.id] ?? []).length}
@@ -1236,23 +1243,7 @@ export function PaymentReconciliation({
                     }}
                     payment={payment}
                   />
-                </div>
-              ))}
-            </div>
-            <div className="max-h-[60vh] space-y-3 overflow-y-auto pr-1">
-              {visibleTransactions.map((payment) => {
-                const linkedComponents = (matches[payment.id] ?? [])
-                  .map((id) => componentById.get(id))
-                  .filter(
-                    (component): component is ReconciliationComponent =>
-                      component !== undefined &&
-                      componentMatchesFilters(component)
-                  );
-                return (
-                  <div
-                    className="flex h-36 min-h-0 flex-col gap-1 rounded-xl border border-[#6F52C9]/50 border-dashed bg-[#241E31]/40 p-1"
-                    key={payment.id}
-                  >
+                  <div className="flex min-h-0 flex-col gap-1 rounded-xl border border-[#6F52C9]/50 border-dashed bg-[#241E31]/40 p-1">
                     {linkedComponents.length ? (
                       linkedComponents.map((component) => (
                         <LinkedComponentCard
@@ -1276,9 +1267,9 @@ export function PaymentReconciliation({
                       </div>
                     )}
                   </div>
-                );
-              })}
-            </div>
+                </div>
+              );
+            })}
           </div>
           {visibleTransactions.length < filteredTransactions.length && (
             <button

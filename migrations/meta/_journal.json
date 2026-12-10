@@ -267,6 +267,13 @@
       "when": 1796940000000,
       "tag": "0037_treasurer_payment_transactions",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796944046409,
+      "tag": "0038_eager_mentallo",
+      "breakpoints": true
     }
   ]
 }
