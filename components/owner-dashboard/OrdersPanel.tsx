@@ -3920,6 +3920,16 @@ export function OrdersPanel({
               : "Invoice required"
             : "",
         ].filter(Boolean);
+        const itemDetails = [
+          `Item: ${item.description}`,
+          `Quantity: ${item.quantity}`,
+          `Unit price: ${fmt(item.pricePerPiece)}`,
+          `Additional costs: ${fmt(item.additionalCosts)}`,
+          `Type: ${item.orderType || "Not specified"}`,
+          `Urgency: ${item.urgency || "Not specified"}`,
+          item.comments ? `Comments: ${item.comments}` : "",
+          item.link ? `Product link: ${item.link}` : "",
+        ].filter(Boolean);
         if (existing) {
           existing.amount +=
             item.pricePerPiece * item.quantity + item.additionalCosts;
@@ -3927,19 +3937,22 @@ export function OrdersPanel({
           existing.attachments = Array.from(
             new Set([...existing.attachments, ...attachmentLabels])
           );
+          existing.details.push(...itemDetails);
           existing.subtitle = `${existing.itemCount} order items`;
         } else {
           components.set(id, {
             id,
             kind: "order",
             organizationId: order.organizationId,
-            organizationName: order.organizationName ?? "Organization",
+            organizationName: order.organizationName ?? "Committee",
             title: order.name,
             subtitle: item.description,
             amount: item.pricePerPiece * item.quantity + item.additionalCosts,
             date: order.submittedAt,
             submittedBy: order.submittedBy,
             attachments: attachmentLabels,
+            details: itemDetails,
+            link: item.link || undefined,
             itemCount: item.groupedId ? 1 : undefined,
           });
         }
@@ -3959,7 +3972,7 @@ export function OrdersPanel({
         organizationName:
           orderRecords.find(
             (order) => order.organizationId === reimbursement.organizationId
-          )?.organizationName ?? "Organization",
+          )?.organizationName ?? "Committee",
         title: reimbursement.orderName || reimbursement.name,
         subtitle: `${reimbursement.name} · ${reimbursement.submittedBy}`,
         amount: reimbursement.pricePerPiece * reimbursement.quantity,
@@ -3971,7 +3984,21 @@ export function OrdersPanel({
           reimbursement.imageUrl
             ? "Receipt/photo added"
             : "Receipt/photo missing",
+          "Invoice attached to reimbursement",
         ],
+        details: [
+          `Item: ${reimbursement.name}`,
+          `Quantity: ${reimbursement.quantity}`,
+          `Unit price: ${fmt(reimbursement.pricePerPiece)}`,
+          `Department: ${reimbursement.department || "Not specified"}`,
+          `Type: ${reimbursement.orderType}`,
+          `Urgency: ${reimbursement.urgency}`,
+          reimbursement.comments ? `Comments: ${reimbursement.comments}` : "",
+          reimbursement.ibanNumber ? `IBAN: ${reimbursement.ibanNumber}` : "",
+          reimbursement.paymentComment
+            ? `Payment note: ${reimbursement.paymentComment}`
+            : "",
+        ].filter(Boolean),
       });
     }
     return Array.from(components.values()).sort(
@@ -4695,7 +4722,14 @@ export function OrdersPanel({
               />
             )}
             {tab === "reconcile" && isTreasurer && (
-              <PaymentReconciliation components={reconciliationComponents} />
+              <PaymentReconciliation
+                committees={teamOrganizations.map(({ id, name, budget }) => ({
+                  id,
+                  name,
+                  budget,
+                }))}
+                components={reconciliationComponents}
+              />
             )}
             {tab === "teams" && isTreasurer && (
               <TeamsPanel organizations={teamOrganizations} />
