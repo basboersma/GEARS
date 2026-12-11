@@ -35,15 +35,26 @@ interface CommitteeBudget {
   departments: string[];
 }
 
+interface MembershipFeeCandidate {
+  memberId: string;
+  organizationId: string;
+  organizationName: string;
+  name: string;
+}
+
+type PaymentActionDialog =
+  | { kind: "invoice"; transaction: TreasurerPaymentTransaction }
+  | { kind: "membership-fee"; transaction: TreasurerPaymentTransaction };
+
 const EMPTY_MATCHES: Record<string, string[]> = {};
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const INITIAL_VISIBLE_ROWS = 100;
 const ISO_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}/;
 const DUTCH_DATE_REGEX = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/;
 const DATE_RANGE_REGEX =
-  /(\d{1,2})\/(\d{1,2})\/(\d{4})\s*-\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/;
+  /(\d{1,2})[-/](\d{1,2})[-/](\d{4})\s+to\s+(\d{1,2})[-/](\d{1,2})[-/](\d{4})/i;
 const DATE_RANGE_SEARCH_REGEX =
-  /\d{1,2}\/\d{1,2}\/\d{4}\s*-\s*\d{1,2}\/\d{1,2}\/\d{4}/;
+  /\d{1,2}[-/]\d{1,2}[-/]\d{4}\s+to\s+\d{1,2}[-/]\d{1,2}[-/]\d{4}/i;
 const WHITESPACE_REGEX = /\s+/;
 function formatAmount(amount: number) {
   return new Intl.NumberFormat("nl-NL", {
@@ -199,14 +210,21 @@ function addUnmatchedPaymentRow(
   selectedCommittee: CommitteeBudget | undefined
 ) {
   const assignedCommittee =
-    organizationId !== "all" && selectedCommittee
+    payment.invoiceCommittee ??
+    (organizationId !== "all" && selectedCommittee
       ? selectedCommittee
-      : { id: "__unassigned__", name: "Unassigned transactions" };
+      : { id: "__unassigned__", name: "Unassigned transactions" });
   addBalanceExportRow(
     groups,
-    assignedCommittee.id,
-    assignedCommittee.name,
-    "Unassigned",
+    "organizationId" in assignedCommittee
+      ? assignedCommittee.organizationId
+      : assignedCommittee.id,
+    "organizationName" in assignedCommittee
+      ? assignedCommittee.organizationName
+      : assignedCommittee.name,
+    "department" in assignedCommittee && assignedCommittee.department
+      ? assignedCommittee.department
+      : "Unassigned",
     {
       date: payment.date,
       counterparty: payment.counterparty,
@@ -214,7 +232,7 @@ function addUnmatchedPaymentRow(
       description: payment.description,
       reference: payment.reference,
       items: [],
-      attachmentLinks: [],
+      attachmentLinks: payment.attachmentLinks ?? [],
     }
   );
 }
@@ -261,9 +279,12 @@ function addLinkedPaymentRows(
           department: component.department || "Unassigned",
           amount: component.amount,
         })),
-        attachmentLinks: componentsInDepartment.flatMap(
-          (component) => component.attachmentLinks ?? []
-        ),
+        attachmentLinks: [
+          ...(payment.attachmentLinks ?? []),
+          ...componentsInDepartment.flatMap(
+            (component) => component.attachmentLinks ?? []
+          ),
+        ],
       }
     );
   }
@@ -288,6 +309,30 @@ function buildBalanceExportCommittees({
 }) {
   const groups = new Map<string, BalanceExportCommittee>();
   for (const payment of transactions) {
+    if (payment.membershipFee) {
+      addBalanceExportRow(
+        groups,
+        payment.membershipFee.organizationId,
+        payment.membershipFee.organizationName,
+        payment.membershipFee.department || "Membership fees",
+        {
+          date: payment.date,
+          counterparty: payment.counterparty,
+          amount: payment.amount,
+          description: payment.description,
+          reference: payment.reference,
+          items: [
+            {
+              title: `Membership fee — ${payment.membershipFee.memberName}`,
+              department: payment.membershipFee.department || "Membership fees",
+              amount: payment.amount,
+            },
+          ],
+          attachmentLinks: payment.attachmentLinks ?? [],
+        }
+      );
+      continue;
+    }
     const linkedComponents = (matches[payment.id] ?? [])
       .map((id) => componentById.get(id))
       .filter(
@@ -318,64 +363,118 @@ function PaymentCard({
   onDrop,
   onSelect,
   active,
+  moreOpen,
+  onMore,
+  onAddInvoice,
+  onMembershipFee,
 }: {
   payment: TreasurerPaymentTransaction;
   linkedCount: number;
   onDrop: (componentId: string, paymentId: string) => void;
   onSelect: () => void;
   active: boolean;
+  moreOpen: boolean;
+  onMore: () => void;
+  onAddInvoice: () => void;
+  onMembershipFee: () => void;
 }) {
   return (
-    <button
-      className={`flex h-full min-h-32 w-full flex-col justify-center rounded-xl border bg-[#1A1919] px-4 py-3 text-left transition-colors ${
-        active
-          ? "border-[#B39AFF] ring-1 ring-[#B39AFF]/40"
-          : "border-[#3D3330] hover:border-[#B39AFF]/60"
-      }`}
-      onClick={onSelect}
-      onDragOver={(event) => event.preventDefault()}
-      onDrop={(event) => {
-        event.preventDefault();
-        const componentId = event.dataTransfer.getData("text/plain");
-        if (componentId) {
-          onDrop(componentId, payment.id);
-        }
-      }}
-      type="button"
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="truncate font-semibold text-[#FFEDD1] text-sm">
-            {payment.counterparty}
-          </p>
-          <p className="mt-1 text-[#9C8272] text-[11px]">
-            {formatDate(payment.date)}
-            {payment.counterpartyIban ? ` · ${payment.counterpartyIban}` : ""}
-          </p>
+    <div className="relative h-full">
+      <button
+        className={`flex h-full min-h-32 w-full flex-col justify-center rounded-xl border bg-[#1A1919] px-4 py-3 pr-12 text-left transition-colors ${
+          active
+            ? "border-[#B39AFF] ring-1 ring-[#B39AFF]/40"
+            : "border-[#3D3330] hover:border-[#B39AFF]/60"
+        }`}
+        onClick={onSelect}
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => {
+          event.preventDefault();
+          const componentId = event.dataTransfer.getData("text/plain");
+          if (componentId) {
+            onDrop(componentId, payment.id);
+          }
+        }}
+        type="button"
+      >
+        <div className="flex w-full items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="truncate font-semibold text-[#FFEDD1] text-sm">
+              {payment.counterparty}
+            </p>
+            <p className="mt-1 text-[#9C8272] text-[11px]">
+              {formatDate(payment.date)}
+              {payment.counterpartyIban ? ` · ${payment.counterpartyIban}` : ""}
+            </p>
+          </div>
+          <span
+            className={`shrink-0 font-mono font-semibold text-sm ${
+              payment.amount < 0 ? "text-[#FFEDD1]" : "text-[#10b981]"
+            }`}
+          >
+            {payment.amount < 0 ? "−" : "+"}
+            {formatAmount(payment.amount)}
+          </span>
         </div>
-        <span
-          className={`shrink-0 font-mono font-semibold text-sm ${
-            payment.amount < 0 ? "text-[#FFEDD1]" : "text-[#10b981]"
-          }`}
+        {(payment.description || payment.reference) && (
+          <p className="mt-2 line-clamp-2 w-full text-[#C4A882] text-[11px]">
+            {[payment.description, payment.reference]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+        )}
+        <div className="mt-3 flex w-full items-center justify-between border-[#3D3330] border-t pt-2">
+          <span className="text-[#7A6555] text-[10px]">
+            {linkedCount} linked item{linkedCount === 1 ? "" : "s"}
+            {payment.attachmentLinks?.length
+              ? ` · ${payment.attachmentLinks.length} invoice${payment.attachmentLinks.length === 1 ? "" : "s"}`
+              : ""}
+            {payment.membershipFee ? " · Membership fee" : ""}
+          </span>
+          <span className="font-medium text-[#B39AFF] text-[10px]">
+            Drop an item to link
+          </span>
+        </div>
+      </button>
+      <div className="absolute top-2 right-2 z-20">
+        <button
+          aria-expanded={moreOpen}
+          aria-label={`More actions for ${payment.counterparty} transaction`}
+          className="grid h-8 w-8 place-items-center rounded-lg border border-[#3D3330] bg-[#232120] font-bold text-[#C4A882] text-sm hover:border-[#B39AFF]/60 hover:text-[#FFEDD1]"
+          onClick={(event) => {
+            event.stopPropagation();
+            onMore();
+          }}
+          type="button"
         >
-          {payment.amount < 0 ? "−" : "+"}
-          {formatAmount(payment.amount)}
-        </span>
+          ...
+        </button>
+        {moreOpen && (
+          <div className="absolute top-9 right-0 w-48 rounded-lg border border-[#4A3F38] bg-[#232120] p-1 shadow-xl">
+            <button
+              className="w-full rounded-md px-3 py-2 text-left text-[#FFEDD1] text-xs hover:bg-white/5"
+              onClick={(event) => {
+                event.stopPropagation();
+                onAddInvoice();
+              }}
+              type="button"
+            >
+              Add invoice manually
+            </button>
+            <button
+              className="w-full rounded-md px-3 py-2 text-left text-[#FFEDD1] text-xs hover:bg-white/5"
+              onClick={(event) => {
+                event.stopPropagation();
+                onMembershipFee();
+              }}
+              type="button"
+            >
+              Membership Fee
+            </button>
+          </div>
+        )}
       </div>
-      {(payment.description || payment.reference) && (
-        <p className="mt-2 line-clamp-2 text-[#C4A882] text-[11px]">
-          {[payment.description, payment.reference].filter(Boolean).join(" · ")}
-        </p>
-      )}
-      <div className="mt-3 flex items-center justify-between border-[#3D3330] border-t pt-2">
-        <span className="text-[#7A6555] text-[10px]">
-          {linkedCount} linked item{linkedCount === 1 ? "" : "s"}
-        </span>
-        <span className="font-medium text-[#B39AFF] text-[10px]">
-          Drop an item to link
-        </span>
-      </div>
-    </button>
+    </div>
   );
 }
 
@@ -432,14 +531,20 @@ function CandidateCard({
   component,
   onDragStart,
   onOpen,
+  highlighted = false,
 }: {
   component: ReconciliationComponent;
   onDragStart: (event: React.DragEvent<HTMLButtonElement>) => void;
   onOpen: () => void;
+  highlighted?: boolean;
 }) {
   return (
     <button
-      className="flex min-h-24 w-full cursor-grab items-center gap-3 rounded-xl border border-[#3D3330] bg-[#1A1919] px-3 py-3 text-left transition-colors hover:border-[#B39AFF]/60 active:cursor-grabbing"
+      className={`flex min-h-24 w-full cursor-grab items-center gap-3 rounded-xl border px-3 py-3 text-left transition-colors active:cursor-grabbing ${
+        highlighted
+          ? "border-[#B39AFF]/70 bg-[#352A50]/60 shadow-[inset_0_0_0_1px_rgba(179,154,255,0.12)]"
+          : "border-[#3D3330] bg-[#1A1919] hover:border-[#B39AFF]/60"
+      }`}
       draggable
       onClick={onOpen}
       onDragStart={onDragStart}
@@ -613,6 +718,236 @@ function ComponentDetailsPopup({
   );
 }
 
+function InvoicePaymentDialog({
+  transaction,
+  committees,
+  committeeId,
+  department,
+  saving,
+  onCommitteeChange,
+  onDepartmentChange,
+  onSubmit,
+  onClose,
+}: {
+  transaction: TreasurerPaymentTransaction;
+  committees: CommitteeBudget[];
+  committeeId: string;
+  department: string;
+  saving: boolean;
+  onCommitteeChange: (value: string) => void;
+  onDepartmentChange: (value: string) => void;
+  onSubmit: (data: FormData) => void;
+  onClose: () => void;
+}) {
+  return (
+    <div
+      aria-labelledby="payment-invoice-title"
+      aria-modal="true"
+      className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-black/75 p-4"
+      role="dialog"
+    >
+      <form
+        className="my-auto w-full max-w-lg rounded-2xl border border-[#4A3F38] bg-[#232120] p-5 shadow-2xl sm:p-7"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const formData = new FormData(event.currentTarget);
+          formData.set("action", "invoice");
+          formData.set("transactionId", transaction.id);
+          onSubmit(formData);
+        }}
+      >
+        <h2
+          className="font-semibold text-[#FFEDD1] text-lg"
+          id="payment-invoice-title"
+        >
+          Add invoice manually
+        </h2>
+        <p className="mt-2 text-[#9C8272] text-xs">
+          The invoice will be stored in this committee’s Drive folder under
+          Invoices / Payment transactions. The explanation is saved with the
+          Drive file.
+        </p>
+        <label className="mt-5 block text-[#C4A882] text-xs">
+          Committee
+          <select
+            className="mt-1 h-10 w-full rounded-lg border border-[#3D3330] bg-[#1A1919] px-3 text-[#FFEDD1] outline-none focus:border-[#B39AFF]"
+            name="organizationId"
+            onChange={(event) => onCommitteeChange(event.target.value)}
+            required
+            value={committeeId}
+          >
+            <option disabled value="">
+              Select committee
+            </option>
+            {committees.map((committee) => (
+              <option key={committee.id} value={committee.id}>
+                {committee.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="mt-4 block text-[#C4A882] text-xs">
+          Department (optional)
+          <select
+            className="mt-1 h-10 w-full rounded-lg border border-[#3D3330] bg-[#1A1919] px-3 text-[#FFEDD1] outline-none focus:border-[#B39AFF]"
+            name="departmentName"
+            onChange={(event) => onDepartmentChange(event.target.value)}
+            value={department}
+          >
+            <option value="">No department</option>
+            {(
+              committees.find(({ id }) => id === committeeId)?.departments ?? []
+            ).map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="mt-4 block text-[#C4A882] text-xs">
+          Short explanation
+          <textarea
+            className="mt-1 min-h-20 w-full rounded-lg border border-[#3D3330] bg-[#1A1919] px-3 py-2 text-[#FFEDD1] outline-none placeholder:text-[#7A6555] focus:border-[#B39AFF]"
+            maxLength={500}
+            name="explanation"
+            placeholder="What is this invoice for?"
+          />
+        </label>
+        <label className="mt-4 block text-[#C4A882] text-xs">
+          Invoice file
+          <input
+            accept=".pdf,image/*"
+            className="mt-1 block w-full rounded-lg border border-[#3D3330] bg-[#1A1919] px-3 py-2 text-[#FFEDD1] text-xs file:mr-3 file:rounded-md file:border-0 file:bg-[#B39AFF]/15 file:px-3 file:py-2 file:font-semibold file:text-[#CBBEFF]"
+            name="file"
+            required
+            type="file"
+          />
+        </label>
+        <div className="mt-6 flex justify-end gap-2">
+          <button
+            className="rounded-lg border border-[#3D3330] px-3 py-2 text-[#C4A882] text-xs"
+            disabled={saving}
+            onClick={onClose}
+            type="button"
+          >
+            Cancel
+          </button>
+          <button
+            className="rounded-lg bg-[#B39AFF]/15 px-4 py-2 font-semibold text-[#CBBEFF] text-xs disabled:opacity-50"
+            disabled={saving || !committeeId}
+            type="submit"
+          >
+            {saving ? "Uploading…" : "Upload invoice"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function MembershipFeeDialog({
+  transaction,
+  candidates,
+  selectedMemberId,
+  loading,
+  saving,
+  onMemberChange,
+  onSubmit,
+  onClose,
+}: {
+  transaction: TreasurerPaymentTransaction;
+  candidates: MembershipFeeCandidate[];
+  selectedMemberId: string;
+  loading: boolean;
+  saving: boolean;
+  onMemberChange: (value: string) => void;
+  onSubmit: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div
+      aria-labelledby="membership-fee-title"
+      aria-modal="true"
+      className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-black/75 p-4"
+      role="dialog"
+    >
+      <form
+        className="my-auto w-full max-w-lg rounded-2xl border border-[#4A3F38] bg-[#232120] p-5 shadow-2xl sm:p-7"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSubmit();
+        }}
+      >
+        <h2
+          className="font-semibold text-[#FFEDD1] text-lg"
+          id="membership-fee-title"
+        >
+          Assign membership fee
+        </h2>
+        <p className="mt-2 text-[#9C8272] text-xs">
+          Only members whose saved IBAN exactly matches this transaction are
+          shown. This classification will appear under Membership fees on the
+          committee’s balance sheet.
+        </p>
+        <p className="mt-3 rounded-lg border border-[#3D3330] bg-[#1A1919] px-3 py-2 font-mono text-[#C4A882] text-xs">
+          {transaction.counterpartyIban ||
+            "No counterparty IBAN in transaction"}
+        </p>
+        {loading && (
+          <p className="mt-4 text-[#9C8272] text-xs">
+            Finding matching member profiles…
+          </p>
+        )}
+        {!loading && candidates.length > 0 && (
+          <label className="mt-4 block text-[#C4A882] text-xs">
+            Matching member
+            <select
+              className="mt-1 h-10 w-full rounded-lg border border-[#3D3330] bg-[#1A1919] px-3 text-[#FFEDD1] outline-none focus:border-[#B39AFF]"
+              onChange={(event) => onMemberChange(event.target.value)}
+              required
+              value={selectedMemberId}
+            >
+              {candidates.map((candidate) => (
+                <option key={candidate.memberId} value={candidate.memberId}>
+                  {candidate.name} · {candidate.organizationName}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {!loading && candidates.length === 0 && (
+          <p className="mt-4 rounded-lg border border-[#F0684D]/30 bg-[#F0684D]/10 px-3 py-2 text-[#FFEDD1] text-xs">
+            No matching member was found for this IBAN.
+          </p>
+        )}
+        {transaction.membershipFee && (
+          <p className="mt-3 text-[#10b981] text-xs">
+            Currently assigned to {transaction.membershipFee.memberName} ·{" "}
+            {transaction.membershipFee.organizationName}
+          </p>
+        )}
+        <div className="mt-6 flex justify-end gap-2">
+          <button
+            className="rounded-lg border border-[#3D3330] px-3 py-2 text-[#C4A882] text-xs"
+            disabled={saving}
+            onClick={onClose}
+            type="button"
+          >
+            Cancel
+          </button>
+          <button
+            className="rounded-lg bg-[#B39AFF]/15 px-4 py-2 font-semibold text-[#CBBEFF] text-xs disabled:opacity-50"
+            disabled={saving || loading || !selectedMemberId}
+            type="submit"
+          >
+            {saving ? "Saving…" : "Assign membership fee"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 export function PaymentReconciliation({
   components,
   committees,
@@ -643,6 +978,20 @@ export function PaymentReconciliation({
   const [selectedComponentId, setSelectedComponentId] = useState<string | null>(
     null
   );
+  const [openPaymentMenuId, setOpenPaymentMenuId] = useState<string | null>(
+    null
+  );
+  const [paymentActionDialog, setPaymentActionDialog] =
+    useState<PaymentActionDialog | null>(null);
+  const [invoiceCommitteeId, setInvoiceCommitteeId] = useState("");
+  const [invoiceDepartment, setInvoiceDepartment] = useState("");
+  const [membershipCandidates, setMembershipCandidates] = useState<
+    MembershipFeeCandidate[]
+  >([]);
+  const [selectedMembershipMemberId, setSelectedMembershipMemberId] =
+    useState("");
+  const [membershipLoading, setMembershipLoading] = useState(false);
+  const [actionSaving, setActionSaving] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -751,28 +1100,38 @@ export function PaymentReconciliation({
       ].join(" "),
       component.date
     );
-  const availableComponents = components.filter((component) => {
-    return !matchedIds.has(component.id) && componentMatchesFilters(component);
-  });
-  const suggestedComponents = activePayment
-    ? availableComponents
-        .filter(
-          (component) => dateKey(component.date) === dateKey(activePayment.date)
-        )
-        .sort(
-          (left, right) =>
-            Math.abs(Math.abs(activePayment.amount) - left.amount) -
-            Math.abs(Math.abs(activePayment.amount) - right.amount)
-        )
-    : [];
+  const availableComponents = components
+    .filter(
+      (component) =>
+        !matchedIds.has(component.id) && componentMatchesFilters(component)
+    )
+    .sort((left, right) => {
+      if (!activePayment) {
+        return 0;
+      }
+      const leftSameDate = dateKey(left.date) === dateKey(activePayment.date);
+      const rightSameDate = dateKey(right.date) === dateKey(activePayment.date);
+      if (leftSameDate !== rightSameDate) {
+        return leftSameDate ? -1 : 1;
+      }
+      if (!leftSameDate) {
+        return 0;
+      }
+      return (
+        Math.abs(Math.abs(activePayment.amount) - left.amount) -
+        Math.abs(Math.abs(activePayment.amount) - right.amount)
+      );
+    });
   const totalTransactionValue = transactions
     .filter((transaction) => {
       if (organizationId === "all") {
         return true;
       }
-      return (matches[transaction.id] ?? []).some(
-        (componentId) =>
-          componentById.get(componentId)?.organizationId === organizationId
+      return (
+        (matches[transaction.id] ?? []).some(
+          (componentId) =>
+            componentById.get(componentId)?.organizationId === organizationId
+        ) || transaction.membershipFee?.organizationId === organizationId
       );
     })
     .reduce((total, transaction) => total + Math.abs(transaction.amount), 0);
@@ -852,6 +1211,82 @@ export function PaymentReconciliation({
     }
   }
 
+  async function loadMembershipCandidates(
+    payment: TreasurerPaymentTransaction
+  ) {
+    setMembershipLoading(true);
+    setMembershipCandidates([]);
+    setSelectedMembershipMemberId("");
+    try {
+      const response = await fetch(
+        `/api/treasurer/payment-reconciliation/transaction-actions?transactionId=${encodeURIComponent(payment.id)}`
+      );
+      const body = (await response.json().catch(() => null)) as {
+        error?: string;
+        message?: string;
+        candidates?: MembershipFeeCandidate[];
+      } | null;
+      if (!response.ok) {
+        throw new Error(body?.error ?? "Could not find matching members.");
+      }
+      const candidates = body?.candidates ?? [];
+      setMembershipCandidates(candidates);
+      setSelectedMembershipMemberId(candidates[0]?.memberId ?? "");
+      if (!candidates.length) {
+        toast.error(body?.message ?? "No member profile has this exact IBAN.");
+      }
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Could not find matching members."
+      );
+      setPaymentActionDialog(null);
+    } finally {
+      setMembershipLoading(false);
+    }
+  }
+
+  async function submitPaymentAction(formData: FormData) {
+    setActionSaving(true);
+    try {
+      const response = await fetch(
+        "/api/treasurer/payment-reconciliation/transaction-actions",
+        { method: "POST", body: formData }
+      );
+      const body = (await response.json().catch(() => null)) as {
+        error?: string;
+        transaction?: TreasurerPaymentTransaction;
+      } | null;
+      if (!(response.ok && body?.transaction)) {
+        throw new Error(body?.error ?? "Could not update the transaction.");
+      }
+      const updatedTransactions = transactions.map((transaction) =>
+        transaction.id === body.transaction?.id ? body.transaction : transaction
+      );
+      const saved = await persist({
+        filename,
+        transactions: updatedTransactions,
+        matches,
+      });
+      if (saved) {
+        setPaymentActionDialog(null);
+        setOpenPaymentMenuId(null);
+        toast.success(
+          formData.get("action") === "invoice"
+            ? "Invoice added to the transaction."
+            : "Membership fee assigned."
+        );
+      }
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not update transaction."
+      );
+    } finally {
+      setActionSaving(false);
+    }
+  }
+
   async function exportBalance() {
     if (!filteredTransactions.length) {
       toast.error("No transactions match the current search.");
@@ -873,7 +1308,10 @@ export function PaymentReconciliation({
     const dateValues = filteredTransactions
       .map(({ date }) => dateKey(date))
       .sort();
-    const title = `${dateValues[0]}-${dateValues.at(-1)}`;
+    const selectedDateRange = dateRange(paymentSearch);
+    const title = selectedDateRange
+      ? `${selectedDateRange.from.toISOString().slice(0, 10)}-${selectedDateRange.to.toISOString().slice(0, 10)}`
+      : `${dateValues[0]}-${dateValues.at(-1)}`;
     setExporting(true);
     try {
       const response = await fetch(
@@ -1105,7 +1543,7 @@ export function PaymentReconciliation({
                     setPaymentSearch(event.target.value);
                     setVisibleRows(INITIAL_VISIBLE_ROWS);
                   }}
-                  placeholder="Search payments…"
+                  placeholder="Search payments or 01-01-2026 to 01-01-2027…"
                   type="search"
                   value={paymentSearch}
                 />
@@ -1142,7 +1580,7 @@ export function PaymentReconciliation({
             </div>
           </div>
           <section className="grid grid-cols-2 gap-3">
-            <div className="rounded-xl border border-[#3D3330] bg-[#1A1919] p-3">
+            <div className="col-span-2 rounded-xl border border-[#3D3330] bg-[#1A1919] p-3">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <h3 className="font-semibold text-[#FFEDD1] text-xs">
                   Available accepted items
@@ -1151,11 +1589,15 @@ export function PaymentReconciliation({
                   {availableComponents.length}
                 </span>
               </div>
-              <div className="max-h-48 space-y-2 overflow-y-auto pr-1">
+              <div className="grid max-h-48 grid-cols-2 gap-2 overflow-y-auto pr-1">
                 {availableComponents.length ? (
                   availableComponents.map((component) => (
                     <CandidateCard
                       component={component}
+                      highlighted={
+                        activePayment !== undefined &&
+                        dateKey(component.date) === dateKey(activePayment.date)
+                      }
                       key={component.id}
                       onDragStart={(event) => {
                         event.dataTransfer.setData("text/plain", component.id);
@@ -1171,54 +1613,7 @@ export function PaymentReconciliation({
                 )}
               </div>
             </div>
-            <div aria-hidden="true" />
           </section>
-          {activePayment && (
-            <section className="grid grid-cols-2 gap-3">
-              <div aria-hidden="true" />
-              <div className="rounded-xl border border-[#6F52C9]/50 bg-[#241E31]/40 p-3">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <h3 className="truncate font-semibold text-[#CBBEFF] text-xs">
-                      Same-date suggestions for {activePayment.counterparty}
-                    </h3>
-                    <p className="mt-1 text-[#9C8272] text-[10px]">
-                      Closest value first · {formatDate(activePayment.date)}
-                    </p>
-                  </div>
-                  <button
-                    className="shrink-0 rounded px-2 py-1 text-[#9C8272] text-[10px] hover:bg-white/5 hover:text-[#FFEDD1]"
-                    onClick={() => setSelectedPaymentId(null)}
-                    type="button"
-                  >
-                    Clear
-                  </button>
-                </div>
-                {suggestedComponents.length > 0 ? (
-                  <div className="space-y-2">
-                    {suggestedComponents.map((component) => (
-                      <CandidateCard
-                        component={component}
-                        key={component.id}
-                        onDragStart={(event) => {
-                          event.dataTransfer.setData(
-                            "text/plain",
-                            component.id
-                          );
-                          event.dataTransfer.effectAllowed = "move";
-                        }}
-                        onOpen={() => setDetailsComponent(component)}
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <p className="rounded-lg border border-[#3D3330] bg-[#1A1919] px-3 py-4 text-center text-[#9C8272] text-xs">
-                    No unlinked accepted items were found on this date.
-                  </p>
-                )}
-              </div>
-            </section>
-          )}
           <div className="max-h-[60vh] space-y-3 overflow-y-auto pr-1">
             {visibleTransactions.map((payment) => {
               const linkedComponents = (matches[payment.id] ?? [])
@@ -1233,7 +1628,34 @@ export function PaymentReconciliation({
                   <PaymentCard
                     active={selectedPaymentId === payment.id}
                     linkedCount={(matches[payment.id] ?? []).length}
+                    moreOpen={openPaymentMenuId === payment.id}
+                    onAddInvoice={() => {
+                      setInvoiceCommitteeId(
+                        organizationId === "all"
+                          ? (committees[0]?.id ?? "")
+                          : organizationId
+                      );
+                      setInvoiceDepartment("");
+                      setOpenPaymentMenuId(null);
+                      setPaymentActionDialog({
+                        kind: "invoice",
+                        transaction: payment,
+                      });
+                    }}
                     onDrop={linkComponent}
+                    onMembershipFee={() => {
+                      setOpenPaymentMenuId(null);
+                      setPaymentActionDialog({
+                        kind: "membership-fee",
+                        transaction: payment,
+                      });
+                      loadMembershipCandidates(payment);
+                    }}
+                    onMore={() =>
+                      setOpenPaymentMenuId((current) =>
+                        current === payment.id ? null : payment.id
+                      )
+                    }
                     onSelect={() => {
                       if (selectedComponentId) {
                         linkComponent(selectedComponentId, payment.id);
@@ -1298,6 +1720,40 @@ export function PaymentReconciliation({
                   setDetailsComponent(null);
                 }
           }
+        />
+      )}
+      {paymentActionDialog?.kind === "invoice" && (
+        <InvoicePaymentDialog
+          committeeId={invoiceCommitteeId}
+          committees={committees}
+          department={invoiceDepartment}
+          onClose={() => setPaymentActionDialog(null)}
+          onCommitteeChange={(value) => {
+            setInvoiceCommitteeId(value);
+            setInvoiceDepartment("");
+          }}
+          onDepartmentChange={setInvoiceDepartment}
+          onSubmit={submitPaymentAction}
+          saving={actionSaving}
+          transaction={paymentActionDialog.transaction}
+        />
+      )}
+      {paymentActionDialog?.kind === "membership-fee" && (
+        <MembershipFeeDialog
+          candidates={membershipCandidates}
+          loading={membershipLoading}
+          onClose={() => setPaymentActionDialog(null)}
+          onMemberChange={setSelectedMembershipMemberId}
+          onSubmit={() => {
+            const formData = new FormData();
+            formData.set("action", "membership-fee");
+            formData.set("transactionId", paymentActionDialog.transaction.id);
+            formData.set("memberId", selectedMembershipMemberId);
+            submitPaymentAction(formData);
+          }}
+          saving={actionSaving}
+          selectedMemberId={selectedMembershipMemberId}
+          transaction={paymentActionDialog.transaction}
         />
       )}
     </div>

@@ -594,6 +594,19 @@ export const treasurerPaymentReconciliation = pgTable(
           counterpartyIban: string;
           description: string;
           reference: string;
+          attachmentLinks?: { label: string; url: string }[];
+          invoiceCommittee?: {
+            organizationId: string;
+            organizationName: string;
+            department: string;
+          };
+          membershipFee?: {
+            memberId: string;
+            memberName: string;
+            organizationId: string;
+            organizationName: string;
+            department: string;
+          };
         }[]
       >()
       .notNull(),
@@ -617,6 +630,19 @@ export const treasurerPaymentTransaction = pgTable(
         counterpartyIban: string;
         description: string;
         reference: string;
+        attachmentLinks?: { label: string; url: string }[];
+        invoiceCommittee?: {
+          organizationId: string;
+          organizationName: string;
+          department: string;
+        };
+        membershipFee?: {
+          memberId: string;
+          memberName: string;
+          organizationId: string;
+          organizationName: string;
+          department: string;
+        };
       }>()
       .notNull(),
     createdAt: timestamp("created_at")

@@ -6,10 +6,15 @@ import { db } from "@/db/drizzle";
 import {
   member,
   orderRequest,
+  organizationDepartment,
   reimbursementRequest,
+  studentProfile,
   treasurerPaymentReconciliation,
+  user,
 } from "@/db/schema";
 import { auth } from "@/lib/auth";
+
+const normalizeIban = (iban: string) => iban.replace(/\s+/g, "").toUpperCase();
 
 const transactionSchema = z.object({
   id: z.string().min(1).max(500),
@@ -19,6 +24,25 @@ const transactionSchema = z.object({
   counterpartyIban: z.string().max(100),
   description: z.string().max(2000),
   reference: z.string().max(500),
+  attachmentLinks: z
+    .array(z.object({ label: z.string().max(500), url: z.string().url() }))
+    .optional(),
+  invoiceCommittee: z
+    .object({
+      organizationId: z.string().min(1).max(500),
+      organizationName: z.string().max(500),
+      department: z.string().max(255),
+    })
+    .optional(),
+  membershipFee: z
+    .object({
+      memberId: z.string().min(1).max(500),
+      memberName: z.string().max(500),
+      organizationId: z.string().min(1).max(500),
+      organizationName: z.string().max(500),
+      department: z.string().max(255),
+    })
+    .optional(),
 });
 
 const stateSchema = z.object({
@@ -69,6 +93,57 @@ async function getAuthorizedUser() {
     };
   }
   return { session, organizationIds };
+}
+
+async function validateTransactionClassifications(
+  transactions: z.infer<typeof transactionSchema>[],
+  organizationIds: string[]
+) {
+  const invoiceClassifications = transactions
+    .map((transaction) => transaction.invoiceCommittee)
+    .filter(
+      (classification): classification is NonNullable<typeof classification> =>
+        Boolean(classification?.department)
+    );
+  if (invoiceClassifications.length) {
+    const departments = await db
+      .select({
+        organizationId: organizationDepartment.organizationId,
+        name: organizationDepartment.name,
+      })
+      .from(organizationDepartment)
+      .where(inArray(organizationDepartment.organizationId, organizationIds));
+    if (
+      invoiceClassifications.some(
+        (classification) =>
+          !departments.some(
+            (department) =>
+              department.organizationId === classification.organizationId &&
+              department.name === classification.department
+          )
+      )
+    ) {
+      return NextResponse.json(
+        {
+          error: "Invoice departments must belong to their selected committee.",
+        },
+        { status: 400 }
+      );
+    }
+  }
+  if (
+    transactions.some(
+      (transaction) =>
+        transaction.membershipFee &&
+        transaction.membershipFee.department !== "Membership fees"
+    )
+  ) {
+    return NextResponse.json(
+      { error: "Membership fee classifications must use their assigned type." },
+      { status: 400 }
+    );
+  }
+  return null;
 }
 
 export async function GET() {
@@ -162,6 +237,77 @@ export async function PUT(request: Request) {
       { error: "A linked item is no longer available for reconciliation" },
       { status: 409 }
     );
+  }
+
+  const membershipFeeTransactions = transactions.filter(
+    (transaction) => transaction.membershipFee
+  );
+  if (membershipFeeTransactions.length) {
+    const feeMemberIds = membershipFeeTransactions.map(
+      (transaction) => transaction.membershipFee?.memberId ?? ""
+    );
+    const feeMembers = await db
+      .select({
+        memberId: member.id,
+        organizationId: member.organizationId,
+        ibanNumber: studentProfile.ibanNumber,
+      })
+      .from(member)
+      .innerJoin(user, eq(member.userId, user.id))
+      .innerJoin(studentProfile, eq(studentProfile.userId, user.id))
+      .where(
+        and(
+          inArray(member.id, feeMemberIds),
+          inArray(member.organizationId, access.organizationIds)
+        )
+      );
+    for (const transaction of membershipFeeTransactions) {
+      const membershipFee = transaction.membershipFee;
+      const matchedMember = feeMembers.find(
+        (candidate) =>
+          candidate.memberId === membershipFee?.memberId &&
+          candidate.organizationId === membershipFee.organizationId
+      );
+      if (
+        !matchedMember ||
+        normalizeIban(matchedMember.ibanNumber) !==
+          normalizeIban(transaction.counterpartyIban)
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "Membership fee assignments must match an authorized member IBAN.",
+          },
+          { status: 400 }
+        );
+      }
+    }
+  }
+
+  if (
+    transactions.some(
+      (transaction) =>
+        transaction.invoiceCommittee &&
+        !access.organizationIds.includes(
+          transaction.invoiceCommittee.organizationId
+        )
+    )
+  ) {
+    return NextResponse.json(
+      {
+        error:
+          "Invoice classifications must belong to an authorized committee.",
+      },
+      { status: 403 }
+    );
+  }
+
+  const classificationError = await validateTransactionClassifications(
+    transactions,
+    access.organizationIds
+  );
+  if (classificationError) {
+    return classificationError;
   }
 
   await db

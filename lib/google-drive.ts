@@ -216,9 +216,11 @@ export async function listGoogleDriveTree(folderId: string) {
 export async function uploadGoogleDriveFile({
   folderId,
   file,
+  description,
 }: {
   folderId: string;
   file: File;
+  description?: string;
 }) {
   const clients = await getDriveClients();
 
@@ -228,7 +230,7 @@ export async function uploadGoogleDriveFile({
 
   try {
     const uploaded = await clients.drive.files.create({
-      requestBody: { name: file.name, parents: [folderId] },
+      requestBody: { name: file.name, parents: [folderId], description },
       media: {
         mimeType: file.type || "application/octet-stream",
         body: Readable.from(Buffer.from(await file.arrayBuffer())),
@@ -265,6 +267,61 @@ export async function uploadGoogleDriveFile({
   }
 }
 
+export async function uploadTreasurerPaymentInvoice({
+  organizationFolderId,
+  departmentName,
+  transactionId,
+  explanation,
+  file,
+}: {
+  organizationFolderId: string;
+  departmentName?: string;
+  transactionId: string;
+  explanation: string;
+  file: File;
+}) {
+  const clients = await getDriveClients();
+  if ("error" in clients) {
+    return { success: false as const, error: clients.error };
+  }
+  try {
+    const invoicesFolderId = await findOrCreateFolder({
+      name: "Invoices",
+      parentFolderId: organizationFolderId,
+      drive: clients.drive,
+    });
+    const paymentInvoicesFolderId = await findOrCreateFolder({
+      name: "Payment transactions",
+      parentFolderId: invoicesFolderId,
+      drive: clients.drive,
+    });
+    const destinationFolderId = departmentName
+      ? await findOrCreateFolder({
+          name: safeDriveName(departmentName),
+          parentFolderId: paymentInvoicesFolderId,
+          drive: clients.drive,
+        })
+      : paymentInvoicesFolderId;
+    return uploadGoogleDriveFile({
+      folderId: destinationFolderId,
+      file,
+      description: [
+        `Payment transaction: ${transactionId}`,
+        explanation.trim() ? `Explanation: ${explanation.trim()}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown error";
+    console.error("Failed to upload treasurer payment invoice", error);
+    return {
+      success: false as const,
+      error: `Payment invoice upload failed: ${message}`,
+    };
+  }
+}
+
 const PAYMENT_TRANSACTIONS_FOLDER_ID = "1tlI_5Riq4oUQ-lvTU0UMQBYPb1iAf5a9";
 const BALANCES_FOLDER_ID = "1qIWABC32wvwT5J4oskHTINq37pAPUCc7";
 const PAYMENT_MASTER_FILENAME = "Master File For Transactions";
@@ -272,6 +329,14 @@ const CSV_MIME_TYPE = "text/csv";
 const UTF8_BOM_REGEX = /^\uFEFF/;
 const XLSX_MIME_TYPE =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const BALANCE_CHART_COLORS = [
+  { red: 0.27, green: 0.48, blue: 0.77 },
+  { red: 0.14, green: 0.62, blue: 0.48 },
+  { red: 0.87, green: 0.49, blue: 0.22 },
+  { red: 0.53, green: 0.36, blue: 0.69 },
+  { red: 0.76, green: 0.31, blue: 0.37 },
+  { red: 0.23, green: 0.62, blue: 0.68 },
+];
 
 function normalizedPaymentHeader(value: string) {
   return value
@@ -629,11 +694,27 @@ export async function exportTreasurerBalanceToDrive({
               department: department.name,
             }))
           );
+      sourceRows.sort((left, right) => left.date.localeCompare(right.date));
+      const incomeTotal = sourceRows.reduce(
+        (sum, row) => sum + Math.max(row.amount, 0),
+        0
+      );
+      const outflowTotal = sourceRows.reduce(
+        (sum, row) => sum + Math.max(-row.amount, 0),
+        0
+      );
       const attachmentColumnCount = Math.max(
         0,
         ...sourceRows.map((row) => row.attachmentLinks.length)
       );
       const rows: (string | number)[][] = [
+        [page.department?.name ?? page.committee.name],
+        [`Statement period: ${title}`],
+        [],
+        ["Total income", incomeTotal],
+        ["Total outflow", outflowTotal],
+        ["Net movement", incomeTotal - outflowTotal],
+        [],
         [
           "Date",
           "Counterparty",
@@ -665,6 +746,20 @@ export async function exportTreasurerBalanceToDrive({
           ),
         ]),
       ];
+      const headerRowIndex = 7;
+      const totalRowIndex = rows.length;
+      rows.push([
+        "TOTAL",
+        "",
+        "",
+        incomeTotal - outflowTotal,
+        incomeTotal,
+        outflowTotal,
+      ]);
+      const transactionTableEndRowIndex = rows.length;
+      rows.push([]);
+      rows.push(["Net movement by date"]);
+      const flowStartRow = rows.length;
       const departmentNames = page.department
         ? [page.department.name]
         : Array.from(
@@ -689,6 +784,10 @@ export async function exportTreasurerBalanceToDrive({
             ...departmentNames.map((name) => total.get(name) ?? 0),
           ]),
       ];
+      rows.push(...flowRows);
+      rows.push([]);
+      rows.push(["Income and outflow mix"]);
+      const pieStartRow = rows.length;
       const pieRows = [
         ["Flow", "Value"],
         [
@@ -700,23 +799,20 @@ export async function exportTreasurerBalanceToDrive({
           sourceRows.reduce((sum, row) => sum + Math.max(-row.amount, 0), 0),
         ],
       ];
+      rows.push(...pieRows);
       return {
         range: `'${page.name.replace(/'/g, "''")}'!A1`,
-        values: [
-          ...rows,
-          [],
-          ["Balance over time"],
-          ...flowRows,
-          [],
-          ["Income / outflow", ""],
-          ...pieRows,
-        ],
+        values: rows,
         sheetId: 1000 + pages.indexOf(page),
         flowColumnCount: departmentNames.length,
-        flowStartRow: rows.length + 2,
-        flowEndRow: rows.length + flowRows.length + 2,
-        pieStartRow: rows.length + flowRows.length + 4,
-        pieEndRow: rows.length + flowRows.length + pieRows.length + 4,
+        flowStartRow,
+        flowEndRow: flowStartRow + flowRows.length,
+        pieStartRow,
+        pieEndRow: pieStartRow + pieRows.length,
+        headerRowIndex,
+        totalRowIndex,
+        transactionTableEndRowIndex,
+        columnCount: 9 + attachmentColumnCount,
       };
     });
     await clients.sheets.spreadsheets.values.batchUpdate({
@@ -744,7 +840,7 @@ export async function exportTreasurerBalanceToDrive({
                         sources: [
                           {
                             sheetId: page.sheetId,
-                            startRowIndex: page.flowStartRow - 1,
+                            startRowIndex: page.flowStartRow,
                             endRowIndex: page.flowEndRow,
                             startColumnIndex: 0,
                             endColumnIndex: 1,
@@ -757,13 +853,13 @@ export async function exportTreasurerBalanceToDrive({
                 series: Array.from(
                   { length: page.flowColumnCount },
                   (_, index) => index + 1
-                ).map((column) => ({
+                ).map((column, index) => ({
                   series: {
                     sourceRange: {
                       sources: [
                         {
                           sheetId: page.sheetId,
-                          startRowIndex: page.flowStartRow - 1,
+                          startRowIndex: page.flowStartRow,
                           endRowIndex: page.flowEndRow,
                           startColumnIndex: column,
                           endColumnIndex: column + 1,
@@ -771,6 +867,8 @@ export async function exportTreasurerBalanceToDrive({
                       ],
                     },
                   },
+                  color:
+                    BALANCE_CHART_COLORS[index % BALANCE_CHART_COLORS.length],
                   targetAxis: "LEFT_AXIS",
                 })),
               },
@@ -802,7 +900,7 @@ export async function exportTreasurerBalanceToDrive({
                     sources: [
                       {
                         sheetId: page.sheetId,
-                        startRowIndex: page.pieStartRow - 1,
+                        startRowIndex: page.pieStartRow,
                         endRowIndex: page.pieEndRow,
                         startColumnIndex: 0,
                         endColumnIndex: 1,
@@ -815,7 +913,7 @@ export async function exportTreasurerBalanceToDrive({
                     sources: [
                       {
                         sheetId: page.sheetId,
-                        startRowIndex: page.pieStartRow - 1,
+                        startRowIndex: page.pieStartRow,
                         endRowIndex: page.pieEndRow,
                         startColumnIndex: 1,
                         endColumnIndex: 2,
@@ -840,9 +938,165 @@ export async function exportTreasurerBalanceToDrive({
         },
       },
     ]);
+    const formattingRequests = valueUpdates.flatMap((page) => [
+      {
+        repeatCell: {
+          range: {
+            sheetId: page.sheetId,
+            startRowIndex: 0,
+            endRowIndex: 1,
+            startColumnIndex: 0,
+            endColumnIndex: page.columnCount,
+          },
+          cell: {
+            userEnteredFormat: {
+              backgroundColor: { red: 0.1, green: 0.16, blue: 0.25 },
+              textFormat: {
+                foregroundColor: { red: 1, green: 1, blue: 1 },
+                fontSize: 16,
+                bold: true,
+              },
+              verticalAlignment: "MIDDLE",
+            },
+          },
+          fields: "userEnteredFormat",
+        },
+      },
+      {
+        repeatCell: {
+          range: {
+            sheetId: page.sheetId,
+            startRowIndex: 1,
+            endRowIndex: 2,
+            startColumnIndex: 0,
+            endColumnIndex: page.columnCount,
+          },
+          cell: {
+            userEnteredFormat: {
+              textFormat: {
+                foregroundColor: { red: 0.36, green: 0.42, blue: 0.5 },
+                italic: true,
+                fontSize: 10,
+              },
+            },
+          },
+          fields: "userEnteredFormat",
+        },
+      },
+      {
+        repeatCell: {
+          range: {
+            sheetId: page.sheetId,
+            startRowIndex: page.headerRowIndex,
+            endRowIndex: page.headerRowIndex + 1,
+            startColumnIndex: 0,
+            endColumnIndex: page.columnCount,
+          },
+          cell: {
+            userEnteredFormat: {
+              backgroundColor: { red: 0.15, green: 0.27, blue: 0.4 },
+              textFormat: {
+                foregroundColor: { red: 1, green: 1, blue: 1 },
+                bold: true,
+              },
+              wrapStrategy: "WRAP",
+              verticalAlignment: "MIDDLE",
+            },
+          },
+          fields: "userEnteredFormat",
+        },
+      },
+      {
+        repeatCell: {
+          range: {
+            sheetId: page.sheetId,
+            startRowIndex: page.totalRowIndex,
+            endRowIndex: page.totalRowIndex + 1,
+            startColumnIndex: 0,
+            endColumnIndex: page.columnCount,
+          },
+          cell: {
+            userEnteredFormat: {
+              backgroundColor: { red: 0.9, green: 0.93, blue: 0.96 },
+              textFormat: {
+                bold: true,
+                foregroundColor: { red: 0.1, green: 0.16, blue: 0.25 },
+              },
+              borders: {
+                top: {
+                  style: "SOLID_MEDIUM",
+                  color: { red: 0.27, green: 0.38, blue: 0.52 },
+                },
+              },
+            },
+          },
+          fields: "userEnteredFormat",
+        },
+      },
+      {
+        repeatCell: {
+          range: {
+            sheetId: page.sheetId,
+            startRowIndex: 3,
+            endRowIndex: 6,
+            startColumnIndex: 1,
+            endColumnIndex: 2,
+          },
+          cell: {
+            userEnteredFormat: {
+              numberFormat: {
+                type: "CURRENCY",
+                pattern: "€#,##0.00;[Red](€#,##0.00)",
+              },
+              textFormat: { bold: true },
+            },
+          },
+          fields: "userEnteredFormat.numberFormat,userEnteredFormat.textFormat",
+        },
+      },
+      {
+        repeatCell: {
+          range: {
+            sheetId: page.sheetId,
+            startRowIndex: page.headerRowIndex + 1,
+            endRowIndex: page.transactionTableEndRowIndex,
+            startColumnIndex: 3,
+            endColumnIndex: 6,
+          },
+          cell: {
+            userEnteredFormat: {
+              numberFormat: {
+                type: "CURRENCY",
+                pattern: "€#,##0.00;[Red](€#,##0.00)",
+              },
+            },
+          },
+          fields: "userEnteredFormat.numberFormat",
+        },
+      },
+      {
+        updateSheetProperties: {
+          properties: {
+            sheetId: page.sheetId,
+            gridProperties: { frozenRowCount: page.headerRowIndex + 1 },
+          },
+          fields: "gridProperties.frozenRowCount",
+        },
+      },
+      {
+        autoResizeDimensions: {
+          dimensions: {
+            sheetId: page.sheetId,
+            dimension: "COLUMNS",
+            startIndex: 0,
+            endIndex: page.columnCount,
+          },
+        },
+      },
+    ]);
     await clients.sheets.spreadsheets.batchUpdate({
       spreadsheetId,
-      requestBody: { requests: chartRequests },
+      requestBody: { requests: [...formattingRequests, ...chartRequests] },
     });
 
     const exported = await clients.drive.files.export(

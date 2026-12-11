@@ -273,6 +273,19 @@ export interface TreasurerPaymentTransaction {
   counterpartyIban: string;
   description: string;
   reference: string;
+  attachmentLinks?: { label: string; url: string }[];
+  invoiceCommittee?: {
+    organizationId: string;
+    organizationName: string;
+    department: string;
+  };
+  membershipFee?: {
+    memberId: string;
+    memberName: string;
+    organizationId: string;
+    organizationName: string;
+    department: string;
+  };
 }
 
 export interface TreasurerPaymentState {
